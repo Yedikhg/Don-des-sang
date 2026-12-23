@@ -22,5 +22,8 @@ func MessageResponse(c *fiber.Ctx, message string) error {
 }
 
 func ErrorResponse(c *fiber.Ctx, status int, message string) error {
+	if status >= 500 {
+		message = "Service temporarily unavailable"
+	}
 	return c.Status(status).JSON(APIResponse{Success: false, Error: message})
 }

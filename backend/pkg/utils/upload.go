@@ -3,7 +3,8 @@ package utils
 import (
 	"fmt"
 	"io"
-	"path/filepath"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -48,18 +49,27 @@ func ExtractFile(c *fiber.Ctx, fieldName string, maxSize int64, allowedTypes map
 	}
 	defer file.Close()
 
-	data, err := io.ReadAll(file)
+	data, err := io.ReadAll(io.LimitReader(file, maxSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("cannot read file: %w", err)
 	}
-	ext := filepath.Ext(fileHeader.Filename)
+	if int64(len(data)) > maxSize {
+		return nil, fmt.Errorf("file too large")
+	}
+	detected := http.DetectContentType(data)
+	compatible := detected == contentType || (contentType == "video/quicktime" && (detected == "video/mp4" || (len(data) >= 12 && string(data[4:8]) == "ftyp" && string(data[8:12]) == "qt  ")))
+	if !compatible {
+		return nil, fmt.Errorf("file content does not match %s", contentType)
+	}
+	extensions := map[string]string{"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png", "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov"}
+	ext := extensions[strings.ToLower(contentType)]
 	storedName := fmt.Sprintf("%s_%d%s", uuid.New().String(), time.Now().Unix(), ext)
 
 	return &UploadedFile{
 		OriginalName: fileHeader.Filename,
 		StoredName:   storedName,
 		ContentType:  contentType,
-		Size:         fileHeader.Size,
+		Size:         int64(len(data)),
 		Data:         data,
 	}, nil
 }

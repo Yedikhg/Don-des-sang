@@ -38,3 +38,12 @@ ai_service/*.pyc
 backend.pid
 nnn
 image.png
+
+# Local audit-only artifacts and credentials
+.audit-tools/
+*.exe~
+backend/cmd/**/token.txt
+
+# Python test artifacts
+__pycache__/
+*.py[cod]

@@ -11,12 +11,12 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import { type ComponentType, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { useApp } from '../context/AppContext'
-import { auth } from '../services/api'
+import { useApp } from '../context/useApp'
+import { auth, isValidRegistrationEmail, isValidRegistrationPassword, isValidCoordinates } from '../services/api'
 
 type Step = 1 | 2 | 3 | 4
 
@@ -39,13 +39,6 @@ type UploadedDocument = {
   progress: number
   status: UploadStatus
   completedAt: number | null
-}
-
-type LeafletMapComponents = {
-  MapContainer: ComponentType<any>
-  Marker: ComponentType<any>
-  TileLayer: ComponentType<any>
-  useMapEvents: (handlers: Record<string, (...args: any[]) => void>) => void
 }
 
 const INITIAL_FORM: RegistrationForm = {
@@ -73,118 +66,6 @@ function formatFileSize(size: number) {
   return `${(size / (1024 * 1024)).toFixed(1)} Mo`
 }
 
-function SafeLocationPicker({
-  latitude,
-  longitude,
-  onChange,
-}: {
-  latitude: number
-  longitude: number
-  onChange: (latitude: number, longitude: number) => void
-}) {
-  const [components, setComponents] = useState<LeafletMapComponents | null>(null)
-  const [mapError, setMapError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let mounted = true
-
-    const loadMap = async () => {
-      try {
-        const leaflet = await import('leaflet')
-        const reactLeaflet = await import('react-leaflet')
-
-        delete (
-          leaflet.Icon.Default.prototype as typeof leaflet.Icon.Default.prototype & {
-            _getIconUrl?: unknown
-          }
-        )._getIconUrl
-
-        leaflet.Icon.Default.mergeOptions({
-          iconRetinaUrl: new URL('leaflet/dist/images/marker-icon-2x.png', import.meta.url).toString(),
-          iconUrl: new URL('leaflet/dist/images/marker-icon.png', import.meta.url).toString(),
-          shadowUrl: new URL('leaflet/dist/images/marker-shadow.png', import.meta.url).toString(),
-        })
-
-        if (!mounted) {
-          return
-        }
-
-        setComponents({
-          MapContainer: reactLeaflet.MapContainer,
-          Marker: reactLeaflet.Marker,
-          TileLayer: reactLeaflet.TileLayer,
-          useMapEvents: reactLeaflet.useMapEvents,
-        })
-      } catch (error) {
-        console.error('Failed to load Leaflet map', error)
-
-        if (mounted) {
-          setMapError('La carte n’a pas pu être chargée. Vous pouvez tout de même saisir les coordonnées manuellement.')
-        }
-      }
-    }
-
-    loadMap()
-
-    return () => {
-      mounted = false
-    }
-  }, [])
-
-  if (mapError) {
-    return (
-      <div className='rounded-3xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800'>
-        {mapError}
-      </div>
-    )
-  }
-
-  if (!components) {
-    return (
-      <div className='flex h-72 items-center justify-center rounded-3xl border border-slate-200 bg-slate-50 text-slate-500'>
-        <div className='flex items-center gap-2'>
-          <LoaderCircle className='h-5 w-5 animate-spin' />
-          <span>Chargement de la carte…</span>
-        </div>
-      </div>
-    )
-  }
-
-  const { MapContainer, Marker, TileLayer, useMapEvents } = components
-  const center: [number, number] = [latitude, longitude]
-
-  function LocationMarker() {
-    useMapEvents({
-      click(event: any) {
-        onChange(
-          Number(event.latlng.lat.toFixed(6)),
-          Number(event.latlng.lng.toFixed(6)),
-        )
-      },
-    })
-
-    return <Marker position={center} />
-  }
-
-  return (
-    <div className='overflow-hidden rounded-3xl border border-slate-200 shadow-sm'>
-      <MapContainer
-        key="hospital-location-map"
-        center={center}
-        zoom={13}
-        scrollWheelZoom
-        className='h-72 w-full'
-      >
-        <TileLayer
-          attribution='&copy; OpenStreetMap contributors'
-          url='https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
-        />
-        <LocationMarker />
-      </MapContainer>
-    </div>
-  )
-}
-
 export default function HospitalRegistration() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -208,9 +89,10 @@ export default function HospitalRegistration() {
 
   useEffect(() => {
     setIsClient(true)
+    const uploadTimers = uploadTimersRef.current
 
     return () => {
-      Object.values(uploadTimersRef.current).forEach((timer) => window.clearInterval(timer))
+      Object.values(uploadTimers).forEach((timer) => window.clearInterval(timer))
 
       if (redirectTimeoutRef.current) {
         window.clearTimeout(redirectTimeoutRef.current)
@@ -340,6 +222,14 @@ export default function HospitalRegistration() {
         return false
       }
 
+      if (!isValidRegistrationEmail(form.email)) {
+        toast.error('Adresse e-mail invalide.')
+        return false
+      }
+      if (!isValidRegistrationPassword(form.password)) {
+        toast.error('Mot de passe : 8 à 72 octets.')
+        return false
+      }
       return true
     }
 
@@ -361,7 +251,7 @@ export default function HospitalRegistration() {
       const latitude = Number(form.latitude)
       const longitude = Number(form.longitude)
 
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      if (!form.latitude.trim() || !form.longitude.trim() || !isValidCoordinates(latitude, longitude)) {
         toast.error('Veuillez renseigner des coordonnées valides.')
         return false
       }
@@ -556,6 +446,8 @@ export default function HospitalRegistration() {
                       <span className='text-sm font-medium text-slate-700'>Mot de passe</span>
                       <input
                         type='password'
+                        minLength={8}
+                        maxLength={72}
                         value={form.password}
                         onChange={(event) => handleInputChange('password', event.target.value)}
                         className='w-full rounded-2xl border border-slate-200 px-4 py-3 outline-none transition focus:border-red-400 focus:ring-2 focus:ring-red-100'

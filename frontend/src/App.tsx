@@ -1,17 +1,18 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { lazy, Suspense } from 'react'
 import { Toaster } from 'sonner'
 import { AppProvider } from './context/AppContext'
 import Navbar from './components/Navbar'
 import ProtectedRoute from './components/ProtectedRoute'
-import LandingPage from './pages/LandingPage'
-import HospitalRegistration from './pages/HospitalRegistration'
-import DonorRegistration from './pages/DonorRegistration'
-import CriticalAlertPage from './pages/CriticalAlertPage'
-import HospitalDashboard from './pages/HospitalDashboard'
-import DonorDashboard from './pages/DonorDashboard'
-import DonorNearbyAlerts from './pages/DonorNearbyAlerts'
-import DonorNavigation from './pages/DonorNavigation'
-import LoginPage from './pages/LoginPage'
+const LandingPage = lazy(() => import('./pages/LandingPage'))
+const HospitalRegistration = lazy(() => import('./pages/HospitalRegistration'))
+const DonorRegistration = lazy(() => import('./pages/DonorRegistration'))
+const CriticalAlertPage = lazy(() => import('./pages/CriticalAlertPage'))
+const HospitalDashboard = lazy(() => import('./pages/HospitalDashboard'))
+const DonorDashboard = lazy(() => import('./pages/DonorDashboard'))
+const DonorNearbyAlerts = lazy(() => import('./pages/DonorNearbyAlerts'))
+const DonorNavigation = lazy(() => import('./pages/DonorNavigation'))
+const LoginPage = lazy(() => import('./pages/LoginPage'))
 
 function App() {
   return (
@@ -22,6 +23,7 @@ function App() {
           Démonstration — données fictives uniquement. Ne pas utiliser pour une urgence médicale réelle.
         </aside>
         <div className="pb-16">
+        <Suspense fallback={<div role="status" className="p-12 text-center">Chargement…</div>}>
         <Routes>
           <Route
             path="/"
@@ -103,6 +105,7 @@ function App() {
             }
           />
         </Routes>
+        </Suspense>
         </div>
       </BrowserRouter>
     </AppProvider>

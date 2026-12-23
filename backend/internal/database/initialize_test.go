@@ -84,3 +84,49 @@ func TestInitializeSeparateDatabaseAndAlertFlow(t *testing.T) {
 		t.Fatalf("application tables leaked into source database: err=%v", err)
 	}
 }
+
+func TestInitializeExistingDedicatedDatabase(t *testing.T) {
+	base := os.Getenv("DATABASE_TEST_URL")
+	if base == "" {
+		t.Skip("DATABASE_TEST_URL is required for PostGIS integration test")
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
+		t.Fatal("integration requires disposable local database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	db, err := sql.Open("postgres", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`CREATE DATABASE urgence_sang_direct_ci`); err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := NamedURL(base, "urgence_sang_direct_ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = InitializeExisting(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	if err = InitializeExisting(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	target, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	var count int
+	if err = target.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("fresh dedicated DB should have zero users: %d %v", count, err)
+	}
+	if err = target.QueryRow(`SELECT COUNT(*) FROM blood_compatibility`).Scan(&count); err != nil || count != 27 {
+		t.Fatalf("compatibility seed count=%d %v", count, err)
+	}
+	if err = InitializeExisting(ctx, base); err == nil {
+		t.Fatal("refused to modify default DB")
+	}
+}

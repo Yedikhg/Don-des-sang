@@ -42,5 +42,6 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
-      - run: go test ./internal/database ./internal/handlers
+      - run: go test -v ./...
+      - run: go vet ./...
       - run: go build -o /tmp/urgence-sang-api ./cmd/main.go

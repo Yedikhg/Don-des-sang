@@ -27,10 +27,10 @@ export default function LandingPage() {
   const { t } = useTranslation()
 
   const statsData = [
-    { value: 1247, suffix: '', label: t('landing.stats.lives_saved'), icon: Heart },
-    { value: 89, suffix: '', label: t('landing.stats.partner_hospitals'), icon: Shield },
-    { value: 15420, suffix: '', label: t('landing.stats.active_donors'), icon: Users },
-    { value: 8, suffix: ' min', label: t('landing.stats.avg_response_time'), icon: Clock },
+    { value: 8, suffix: '', label: t('landing.stats.blood_groups'), icon: Heart },
+    { value: 2, suffix: '', label: t('landing.stats.spaces'), icon: Shield },
+    { value: 3, suffix: '', label: t('landing.stats.languages'), icon: Users },
+    { value: 1, suffix: '', label: t('landing.stats.prototype'), icon: Clock },
   ]
 
   const stepsData = [
@@ -68,27 +68,6 @@ export default function LandingPage() {
     { icon: MapPin, title: t('landing.features.items.3.title'), desc: t('landing.features.items.3.desc') },
     { icon: Users, title: t('landing.features.items.4.title'), desc: t('landing.features.items.4.desc') },
     { icon: Clock, title: t('landing.features.items.5.title'), desc: t('landing.features.items.5.desc') },
-  ]
-
-  const testimonialsData = [
-    {
-      quote: t('landing.testimonials.items.0.quote'),
-      author: t('landing.testimonials.items.0.author'),
-      role: t('landing.testimonials.items.0.role'),
-      initials: "AK",
-    },
-    {
-      quote: t('landing.testimonials.items.1.quote'),
-      author: t('landing.testimonials.items.1.author'),
-      role: t('landing.testimonials.items.1.role'),
-      initials: "YM",
-    },
-    {
-      quote: t('landing.testimonials.items.2.quote'),
-      author: t('landing.testimonials.items.2.author'),
-      role: t('landing.testimonials.items.2.role'),
-      initials: "FB",
-    },
   ]
 
   return (
@@ -183,6 +162,10 @@ export default function LandingPage() {
               </Link>
             </motion.div>
 
+            <Link to="/alert/demo" className="mt-4 inline-flex items-center gap-2 text-sm font-semibold text-rose-300 hover:text-white">
+              {t('landing.try_demo')} <ArrowRight className="w-4 h-4" />
+            </Link>
+
             <div className="mt-10 hidden lg:flex items-center gap-3 text-xs text-zinc-200">
               <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#09090b]/30 px-3 py-1.5 backdrop-blur">
                 <Shield className="w-3.5 h-3.5 text-rose-500" />
@@ -218,7 +201,7 @@ export default function LandingPage() {
       </section>
 
       {/* ─── STATS ────────────────────────────────────────────── */}
-      <section className="border-t border-zinc-800">
+      <section className="border-t border-zinc-800" id="impact">
         <div className="max-w-7xl mx-auto pt-10 lg:pt-14">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-white/10">
             {statsData.map((stat, i) => {
@@ -366,38 +349,6 @@ export default function LandingPage() {
                 </motion.div>
               )
             })}
-          </div>
-        </div>
-      </section>
-
-      {/* ─── TESTIMONIALS ─────────────────────────────────────── */}
-      <section className="py-28 border-t border-zinc-800">
-        <div className="max-w-7xl mx-auto px-6 sm:px-12 lg:px-20">
-          <p className="text-xs tracking-[0.25em] uppercase text-zinc-500 mb-16">{t('landing.testimonials.subtitle')}</p>
-
-          <div className="grid lg:grid-cols-3 gap-8">
-            {testimonialsData.map((t, i) => (
-              <motion.div
-                key={t.author}
-                initial={{ opacity: 0, y: 20 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: i * 0.12 }}
-                className="flex flex-col border border-zinc-800 p-8 hover:border-zinc-700 transition-colors rounded-lg"
-              >
-                <div className="text-rose-600 text-3xl font-serif leading-none mb-6">"</div>
-                <p className="text-zinc-300 text-sm leading-relaxed flex-1 italic">{t.quote}"</p>
-                <div className="flex items-center gap-4 border-t border-zinc-800 pt-6 mt-8">
-                  <div className="w-9 h-9 bg-rose-600/20 border border-rose-600/30 rounded-lg flex items-center justify-center text-rose-400 text-xs font-bold shrink-0">
-                    {t.initials}
-                  </div>
-                  <div>
-                    <div className="text-white text-xs font-semibold tracking-wide">{t.author}</div>
-                    <div className="text-zinc-600 text-xs mt-0.5">{t.role}</div>
-                  </div>
-                </div>
-              </motion.div>
-            ))}
           </div>
         </div>
       </section>

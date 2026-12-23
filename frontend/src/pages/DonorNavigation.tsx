@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { donor as donorApi, normalizeDonorAlertDetail, type DonorAlertDetail } from '../services/api'
-import { useApp } from '../context/AppContext'
+import { donor as donorApi, getOfflineCachedAlert, type DonorAlertDetail } from '../services/api'
+import ConfirmationQr from '../components/ConfirmationQr'
 import {
   ArrowLeft,
   MapPin,
@@ -54,7 +54,6 @@ export default function DonorNavigation() {
   const { t } = useTranslation()
   const { alertId } = useParams<{ alertId: string }>()
   const navigate = useNavigate()
-  const { currentUser } = useApp()
   const [alert, setAlert] = useState<DonorAlertDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null)
@@ -64,51 +63,48 @@ export default function DonorNavigation() {
   const [routeMode, setRouteMode] = useState<RouteMode>('none')
   const [routeLoading, setRouteLoading] = useState(false)
 
-  async function loadAlert() {
+  const loadAlert = useCallback(async () => {
     if (!alertId) return
     setLoading(true)
     try {
       const data = await donorApi.getAlert(alertId)
       setAlert(data)
-      const raw = localStorage.getItem('active_donation_context')
+      const raw = sessionStorage.getItem('active_donation_context')
       const parsed = raw ? JSON.parse(raw) : {}
       if (parsed?.alert_id === alertId) {
-        localStorage.setItem(
+        sessionStorage.setItem(
           'active_donation_context',
           JSON.stringify({ ...parsed, cached_alert: data, updated_at: new Date().toISOString() }),
         )
       }
     } catch (err: unknown) {
-      const raw = localStorage.getItem('active_donation_context')
-      const parsed = raw ? JSON.parse(raw) : null
-      if (parsed?.alert_id === alertId && parsed?.cached_alert) {
-        try {
-          setAlert(normalizeDonorAlertDetail(parsed.cached_alert))
-          toast.warning(t('donor_navigation.offline_mode'))
-        } catch {
-          toast.error(t('donor_navigation.invalid_local_data'))
-          navigate('/donor/nearby-alerts')
-        }
+      const cached = getOfflineCachedAlert(err, sessionStorage.getItem('active_donation_context'), alertId)
+      if (cached) {
+        setAlert(cached)
+        toast.warning(t('donor_navigation.offline_mode'))
       } else {
-        toast.error((err as Error).message ?? 'Erreur de chargement')
+        setAlert(null)
+        sessionStorage.removeItem('active_donation_context')
+        sessionStorage.removeItem(`confirmation_code_${alertId}`)
+        toast.error(err instanceof Error ? err.message : 'Erreur de chargement')
         navigate('/donor/nearby-alerts')
       }
     } finally {
       setLoading(false)
     }
-  }
+  }, [alertId, t, navigate])
 
   useEffect(() => {
-    loadAlert()
+    void loadAlert()
     if (alertId) {
-      const storedCode = localStorage.getItem(`confirmation_code_${alertId}`)
+      const storedCode = sessionStorage.getItem(`confirmation_code_${alertId}`)
       if (storedCode) setConfirmationCode(storedCode)
     }
-  }, [alertId])
+  }, [alertId, loadAlert])
 
   // First fix: send GPS once when opening navigation so the hospital map updates immediately.
   useEffect(() => {
-    if (!alertId || !navigator.geolocation) return
+    if (!alert || Date.parse(alert.expires_at) <= Date.now() || !navigator.geolocation) return
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         void pushDonorGpsToServer(pos.coords.latitude, pos.coords.longitude, { force: true })
@@ -116,9 +112,10 @@ export default function DonorNavigation() {
       () => {},
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
     )
-  }, [alertId])
+  }, [alert])
 
   useEffect(() => {
+    if (!alert || Date.parse(alert.expires_at) <= Date.now()) return
     if (!navigator.geolocation) {
       setGeoDenied(true)
       return
@@ -137,7 +134,7 @@ export default function DonorNavigation() {
       { enableHighAccuracy: true, maximumAge: 8000, timeout: 20000 },
     )
     return () => navigator.geolocation.clearWatch(watchId)
-  }, [])
+  }, [alert])
 
   useEffect(() => {
     if (
@@ -176,7 +173,7 @@ export default function DonorNavigation() {
     return () => {
       cancelled = true
     }
-  }, [alert?.id, alert?.latitude, alert?.longitude, userLocation?.lat, userLocation?.lng])
+  }, [alert, userLocation])
 
   const fitPoints = useMemo((): RouteLatLng[] => {
     if (routeLine.length >= 2) return routeLine
@@ -190,14 +187,14 @@ export default function DonorNavigation() {
       pts.unshift([userLocation.lat, userLocation.lng])
     }
     return pts
-  }, [routeLine, alert?.latitude, alert?.longitude, userLocation?.lat, userLocation?.lng])
+  }, [routeLine, alert, userLocation])
 
   const mapCenter = useMemo((): RouteLatLng => {
     if (alert && Number.isFinite(alert.latitude) && Number.isFinite(alert.longitude)) {
       return [alert.latitude, alert.longitude]
     }
     return [33.589886, -7.603869]
-  }, [alert?.latitude, alert?.longitude])
+  }, [alert])
 
   const refreshLocation = () => {
     if (!navigator.geolocation) return
@@ -315,17 +312,7 @@ export default function DonorNavigation() {
                 <p className="text-xs text-emerald-700 uppercase tracking-wider">{t('donor_navigation.confirmation_code')}</p>
                 <p className="text-xl font-black tracking-wider text-emerald-700">{confirmationCode}</p>
                 <p className="text-xs text-emerald-600">{t('donor_navigation.present_code')}</p>
-                <img
-                  className="mt-3 h-36 w-36 rounded-md border border-emerald-200 bg-white p-1"
-                  alt="QR code de confirmation donneur"
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(
-                    JSON.stringify({
-                      alert_id: alert.id,
-                      donor_id: currentUser?.id ?? '',
-                      confirmation_code: confirmationCode,
-                    }),
-                  )}`}
-                />
+                <ConfirmationQr code={confirmationCode} />
               </div>
             ) : null}
           </div>

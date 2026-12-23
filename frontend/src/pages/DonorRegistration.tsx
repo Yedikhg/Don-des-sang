@@ -15,10 +15,10 @@ import {
   Send,
 } from 'lucide-react'
 import type { BloodType } from '../types'
-import { auth as authApi, ai as aiApi } from '../services/api'
+import { auth as authApi, ai as aiApi, isValidRegistrationEmail, isValidRegistrationPassword, isValidCoordinates } from '../services/api'
 import type { ChatMessage } from '../services/api'
-import { useApp } from '../context/AppContext'
-import type { BackendUser } from '../context/AppContext'
+import { useApp } from '../context/useApp'
+import type { BackendUser } from '../context/useApp'
 import { useTranslation } from 'react-i18next'
 
 const bloodTypes: BloodType[] = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
@@ -75,6 +75,7 @@ export default function DonorRegistration() {
   }
 
   const handleGeolocate = () => {
+    if (!navigator.geolocation) { toast.error(t('donor_registration.location_error')); return }
     setLocating(true)
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -107,15 +108,10 @@ export default function DonorRegistration() {
 
     const newHistory: ChatMessage[] = [...chatHistory, { role: 'user', content: text }]
     try {
-      const res = await aiApi.chat(text, chatHistory, form.firstName, selectedBloodType ?? '')
+      const res = await aiApi.chat(text, chatHistory)
       const botMsg = res.reply ?? t('donor_registration.chat.unavailable')
       setChatMessages((prev) => [...prev, { role: 'bot', text: botMsg }])
       setChatHistory([...newHistory, { role: 'assistant', content: botMsg }])
-      if (res.eligible === false) {
-        toast.error(t('donor_registration.not_eligible'))
-      } else if (res.eligible === true) {
-        toast.success(t('donor_registration.eligible'))
-      }
     } catch {
       setChatMessages((prev) => [...prev, { role: 'bot', text: t('donor_registration.chat.service_unavailable') }])
     } finally {
@@ -124,9 +120,9 @@ export default function DonorRegistration() {
   }
 
   const canProceed = () => {
-    if (currentStep === 1) return form.firstName && form.lastName && form.phone && form.age && form.email && form.password
+    if (currentStep === 1) return form.firstName && form.lastName && form.phone && form.age && isValidRegistrationEmail(form.email) && isValidRegistrationPassword(form.password)
     if (currentStep === 2) return selectedBloodType !== null
-    if (currentStep === 3) return location !== null
+    if (currentStep === 3) return location !== null && isValidCoordinates(location.lat, location.lng)
     return true
   }
 
@@ -284,6 +280,7 @@ export default function DonorRegistration() {
                       value={form.email}
                       onChange={handleFormChange}
                       placeholder={t('donor_registration.step1.email_placeholder')}
+                      aria-invalid={form.email !== '' && !isValidRegistrationEmail(form.email)}
                       className="w-full px-4 py-3 rounded-xl border border-slate-200 text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
                     />
                   </div>
@@ -296,6 +293,9 @@ export default function DonorRegistration() {
                       value={form.password}
                       onChange={handleFormChange}
                       placeholder={t('donor_registration.step1.password_placeholder')}
+                      aria-invalid={form.password !== '' && !isValidRegistrationPassword(form.password)}
+                      minLength={8}
+                      maxLength={72}
                       className="w-full px-4 py-3 rounded-xl border border-slate-200 text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
                     />
                   </div>
@@ -542,6 +542,7 @@ export default function DonorRegistration() {
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && sendChatMessage()}
+                    maxLength={2000}
                     placeholder={t('donor_registration.chat.placeholder')}
                     className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500"
                   />

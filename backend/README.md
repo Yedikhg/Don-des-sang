@@ -1,13 +1,13 @@
-﻿# Urgence-Sang — Backend API (Go + Fiber)
+# Urgence-Sang — Backend API (Go + Fiber)
 
 ## Stack
-- **Go 1.23** + **Fiber v2** (HTTP framework ultra-rapide)
-- **PostgreSQL + PostGIS** via Supabase (recherche spatiale GPS)
+- **Go 1.26.12** + **Fiber v2** (HTTP framework ultra-rapide)
+- **PostgreSQL + PostGIS** dans une base dédiée (recherche spatiale GPS)
 - **JWT** (golang-jwt/jwt v5) pour l'authentification par rôle
 - **Bcrypt** pour le hashage des mots de passe
-- **Firebase FCM** pour les notifications push
-- **Python AI Microservice** (appel HTTP vers Flask/FastAPI)
-- **Supabase Storage** pour l'upload PDF + vidéo
+- **Firebase FCM** intégration héritée non opérationnelle en démo
+- **Python AI Microservice** (appel HTTP vers Flask)
+- **Stockage PostgreSQL** pour les licences privées et les vidéos démo
 
 ## Structure
 

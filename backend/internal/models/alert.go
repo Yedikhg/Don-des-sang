@@ -19,20 +19,21 @@ const (
 )
 
 type Alert struct {
-	ID              string      `json:"id"`
-	HospitalID      string      `json:"hospital_id"`
-	HospitalName    string      `json:"hospital_name,omitempty"`
-	BloodType       BloodType   `json:"blood_type"`
-	QuantityUnits   int         `json:"quantity_units"`
-	VideoURL        string      `json:"video_url,omitempty"`
-	Status          AlertStatus `json:"status"`
-	Latitude        float64     `json:"latitude"`
-	Longitude       float64     `json:"longitude"`
-	MatchedDonors   int         `json:"matched_donors,omitempty"`
-	RespondingDonors int        `json:"responding_donors,omitempty"`
-	CompletedAt     *time.Time  `json:"completed_at,omitempty"`
-	CreatedAt       time.Time   `json:"created_at"`
-	UpdatedAt       time.Time   `json:"updated_at"`
+	ID               string      `json:"id"`
+	HospitalID       string      `json:"hospital_id"`
+	HospitalName     string      `json:"hospital_name,omitempty"`
+	BloodType        BloodType   `json:"blood_type"`
+	QuantityUnits    int         `json:"quantity_units"`
+	VideoURL         string      `json:"video_url,omitempty"`
+	Status           AlertStatus `json:"status"`
+	Latitude         float64     `json:"latitude"`
+	Longitude        float64     `json:"longitude"`
+	MatchedDonors    int         `json:"matched_donors,omitempty"`
+	RespondingDonors int         `json:"responding_donors,omitempty"`
+	CompletedAt      *time.Time  `json:"completed_at,omitempty"`
+	CreatedAt        time.Time   `json:"created_at"`
+	ExpiresAt        time.Time   `json:"expires_at"`
+	UpdatedAt        time.Time   `json:"updated_at"`
 }
 
 type AlertResponse struct {
@@ -48,22 +49,23 @@ type AlertResponse struct {
 }
 
 type NearbyAlert struct {
-	ID           string      `json:"id"`
-	HospitalID   string      `json:"hospital_id"`
-	HospitalName string      `json:"hospital_name"`
-	BloodType    BloodType   `json:"blood_type"`
-	QuantityUnits int        `json:"quantity_units"`
-	VideoURL     string      `json:"video_url"`
-	Status       AlertStatus `json:"status"`
-	Latitude     float64     `json:"latitude"`
-	Longitude    float64     `json:"longitude"`
-	DistanceKm   float64     `json:"distance_km"`
-	CreatedAt    time.Time   `json:"created_at"`
+	ID            string      `json:"id"`
+	HospitalID    string      `json:"hospital_id"`
+	HospitalName  string      `json:"hospital_name"`
+	BloodType     BloodType   `json:"blood_type"`
+	QuantityUnits int         `json:"quantity_units"`
+	VideoURL      string      `json:"video_url"`
+	Status        AlertStatus `json:"status"`
+	Latitude      float64     `json:"latitude"`
+	Longitude     float64     `json:"longitude"`
+	DistanceKm    float64     `json:"distance_km"`
+	CreatedAt     time.Time   `json:"created_at"`
+	ExpiresAt     time.Time   `json:"expires_at"`
 }
 
 type CreateAlertRequest struct {
-	BloodType    BloodType `json:"blood_type"`
-	QuantityUnits int      `json:"quantity_units"`
+	BloodType     BloodType `json:"blood_type"`
+	QuantityUnits int       `json:"quantity_units"`
 }
 
 type RespondAlertRequest struct {

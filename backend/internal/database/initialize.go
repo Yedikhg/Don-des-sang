@@ -67,19 +67,49 @@ func Initialize(ctx context.Context, sourceURL, name string) (string, error) {
 		}
 	}
 
+	if err := applySchema(ctx, target); err != nil {
+		return "", err
+	}
+	return targetURL, nil
+}
+
+// InitializeExisting applies the schema to an explicitly selected dedicated database.
+// Unlike Initialize, it does not require permission to CREATE DATABASE.
+func InitializeExisting(ctx context.Context, targetURL string) error {
+	u, err := url.Parse(targetURL)
+	if err != nil {
+		return errors.New("invalid dedicated database URL")
+	}
+	name := strings.TrimPrefix(u.Path, "/")
+	if _, err = NamedURL(targetURL, name); err != nil {
+		return err
+	}
+	target, err := sql.Open("postgres", targetURL)
+	if err != nil {
+		return fmt.Errorf("open dedicated database: %w", err)
+	}
+	defer target.Close()
+	target.SetMaxOpenConns(1)
+	if err = target.PingContext(ctx); err != nil {
+		return fmt.Errorf("connect dedicated database: %w", err)
+	}
+	return applySchema(ctx, target)
+}
+
+func applySchema(ctx context.Context, target *sql.DB) error {
 	tx, err := target.BeginTx(ctx, nil)
 	if err != nil {
-		return "", fmt.Errorf("begin schema initialization: %w", err)
+		return fmt.Errorf("begin schema initialization: %w", err)
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(742304)"); err != nil {
-		return "", fmt.Errorf("lock schema initialization: %w", err)
+		return fmt.Errorf("lock schema initialization: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, dbschema.SQL); err != nil {
-		return "", fmt.Errorf("initialize application schema: %w", err)
+		return fmt.Errorf("initialize application schema: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("commit application schema: %w", err)
+		return fmt.Errorf("commit application schema: %w", err)
 	}
-	return targetURL, nil
+	return nil
 }

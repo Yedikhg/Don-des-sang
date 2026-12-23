@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { donor as donorApi, type DonorAlert } from '../services/api'
@@ -23,7 +23,7 @@ export default function DonorNearbyAlerts() {
   const [loading, setLoading] = useState(true)
   const [responding, setResponding] = useState<string | null>(null)
 
-  async function loadAlerts() {
+  const loadAlerts = useCallback(async () => {
     setLoading(true)
     try {
       const res = await donorApi.nearbyAlerts()
@@ -34,7 +34,7 @@ export default function DonorNearbyAlerts() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [t])
 
   async function handleRespond(alertId: string, accept: boolean) {
     setResponding(alertId)
@@ -43,8 +43,8 @@ export default function DonorNearbyAlerts() {
       if (accept) {
         const code = res?.data?.confirmation_code
         if (code) {
-          localStorage.setItem(`confirmation_code_${alertId}`, code)
-          localStorage.setItem(
+          sessionStorage.setItem(`confirmation_code_${alertId}`, code)
+          sessionStorage.setItem(
             ACTIVE_DONATION_KEY,
             JSON.stringify({
               alert_id: alertId,
@@ -78,8 +78,8 @@ export default function DonorNearbyAlerts() {
   }
 
   useEffect(() => {
-    loadAlerts()
-  }, [])
+    void loadAlerts()
+  }, [loadAlerts])
 
   if (loading) {
     return (

@@ -17,8 +17,7 @@ import {
 import { useEffect, useMemo, useState, useRef } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
-import { useTranslation } from 'react-i18next'
-import { useApp } from '../context/AppContext'
+import ConfirmationQr from '../components/ConfirmationQr'
 import { donor as donorApi, ai as aiApi, type DonorAlertDetail, type ChatMessage } from '../services/api'
 import { pushDonorGpsToServer } from '../lib/donorLocationSync'
 
@@ -75,10 +74,8 @@ function getEmergencyMeta(level: string | undefined) {
 }
 
 export default function CriticalAlertPage() {
-  const { t } = useTranslation()
   const { id } = useParams()
   const navigate = useNavigate()
-  const { currentUser } = useApp()
   const isDemo = id === 'demo'
 
   const [alert, setAlert] = useState<DonorAlertDetail | null>(isDemo ? demoAlert : null)
@@ -92,7 +89,6 @@ export default function CriticalAlertPage() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
   const [chatInput, setChatInput] = useState('')
   const [chatLoading, setChatLoading] = useState(false)
-  const [isEligible, setIsEligible] = useState<boolean | null>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
 
   const emergencyMeta = useMemo(() => getEmergencyMeta(alert?.emergency_level), [alert?.emergency_level])
@@ -134,7 +130,7 @@ export default function CriticalAlertPage() {
   }, [id, isDemo])
 
   async function handleAccept() {
-    if (!id || !alert || submitting) {
+    if (!id || !alert || submitting || (!isDemo && Date.parse(alert.expires_at) <= Date.now())) {
       return
     }
 
@@ -151,8 +147,8 @@ export default function CriticalAlertPage() {
       const code = res?.data?.confirmation_code ?? null
       if (code) {
         setConfirmationCode(code)
-        localStorage.setItem(`confirmation_code_${alert.id || id}`, code)
-        localStorage.setItem(
+        sessionStorage.setItem(`confirmation_code_${alert.id || id}`, code)
+        sessionStorage.setItem(
           'active_donation_context',
           JSON.stringify({
             alert_id: alert.id || id,
@@ -186,17 +182,13 @@ export default function CriticalAlertPage() {
   async function startHealthVerification() {
     setShowHealthVerification(true)
     setChatMessages([])
-    setIsEligible(null)
     
     setChatLoading(true)
     try {
-      const donorName = currentUser?.first_name || 'Donneur'
-      const bloodType = currentUser?.blood_type || ''
-      const response = await aiApi.chat('Bonjour, je veux donner du sang.', [], donorName, bloodType)
+      const response = await aiApi.chat('Bonjour, comment fonctionne le don de sang ?', [])
       setChatMessages([{ role: 'assistant', content: response.reply }])
-      setIsEligible(response.eligible)
-    } catch (err) {
-      toast.error('Impossible de lancer la vérification santé')
+    } catch {
+      toast.error('Assistant indisponible')
     } finally {
       setChatLoading(false)
     }
@@ -213,14 +205,11 @@ export default function CriticalAlertPage() {
     setChatLoading(true)
 
     try {
-      const donorName = currentUser?.first_name || 'Donneur'
-      const bloodType = currentUser?.blood_type || ''
-      const response = await aiApi.chat(userMessage, newMessages, donorName, bloodType)
+      const response = await aiApi.chat(userMessage, chatMessages)
       const finalMessages = [...newMessages, { role: 'assistant', content: response.reply } as ChatMessage]
       setChatMessages(finalMessages)
-      setIsEligible(response.eligible)
-    } catch (err) {
-      toast.error('Erreur lors de la vérification santé')
+    } catch {
+      toast.error('Assistant indisponible')
     } finally {
       setChatLoading(false)
     }
@@ -364,17 +353,7 @@ export default function CriticalAlertPage() {
                 Donnez ce code à l&apos;hôpital pour valider votre arrivée.
               </p>
               <div className='mt-4 flex justify-center'>
-                <img
-                  className='h-40 w-40 rounded-xl border border-emerald-200 bg-white p-2 shadow-sm'
-                  alt='QR code de confirmation donneur'
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(
-                    JSON.stringify({
-                      alert_id: alert.id || id,
-                      donor_id: currentUser?.id ?? '',
-                      confirmation_code: confirmationCode,
-                    })
-                  )}`}
-                />
+                <ConfirmationQr code={confirmationCode} />
               </div>
             </div>
           ) : null}
@@ -518,16 +497,16 @@ export default function CriticalAlertPage() {
               <p className='text-sm leading-relaxed text-gray-500'>
                 {isDemo
                   ? 'Cette alerte est affichée en mode démonstration. Vous pouvez tester les actions sans impacter les données réelles.'
-                  : 'Cette alerte provient des données réelles du système. Votre réponse sera immédiatement enregistrée si vous acceptez ou refusez la demande.'}
+                  : 'Cette alerte de démonstration est enregistrée dans le système. Votre réponse sera enregistrée, mais ne constitue pas une validation médicale.'}
               </p>
             </div>
           </article>
 
           {!showHealthVerification ? (
             <article className='rounded-2xl border border-gray-200 bg-white p-6 sm:p-8 shadow-sm'>
-              <h2 className='text-xl font-extrabold text-gray-900'>Vérification Santé</h2>
+              <h2 className='text-xl font-extrabold text-gray-900'>Participation à la démonstration</h2>
               <p className='mt-3 text-sm text-gray-500 leading-relaxed'>
-                Pour votre sécurité et celle du receveur, veuillez d’abord effectuer une vérification rapide de votre aptitude à donner.
+                L’assistant peut expliquer le fonctionnement du don. Seul un professionnel de santé peut déterminer l’aptitude réelle.
               </p>
 
               <div className='mt-8 space-y-4'>
@@ -537,7 +516,12 @@ export default function CriticalAlertPage() {
                   className='flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-4 text-base font-bold text-white transition-all shadow-md hover:bg-blue-700 hover:shadow-lg active:scale-95'
                 >
                   <HeartPulse className='h-5 w-5' />
-                  Commencer la vérification
+                  Ouvrir l’assistant facultatif
+                </button>
+
+                <button type='button' onClick={() => void handleAccept()} disabled={submitting || Date.parse(alert.expires_at) <= Date.now()}
+                  className='flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-4 text-base font-bold text-white disabled:opacity-60'>
+                  <CheckCircle2 className='h-5 w-5' /> Participer à la démonstration
                 </button>
 
                 <button
@@ -553,15 +537,15 @@ export default function CriticalAlertPage() {
 
               <div className='mt-6 rounded-lg bg-blue-50 p-4 border border-blue-100'>
                 <p className='text-xs leading-relaxed text-blue-700'>
-                  Cette vérification rapide ne remplace pas un examen médical professionnel, mais garantit votre sécurité.
+                  Données fictives uniquement. N’envoyez aucune information médicale ou personnelle. Cet outil ne délivre aucun avis d’aptitude.
                 </p>
               </div>
             </article>
           ) : (
             <article className='rounded-2xl border border-gray-200 bg-white p-6 sm:p-8 shadow-sm'>
-              <h2 className='text-xl font-extrabold text-gray-900'>Vérification Santé par IA</h2>
+              <h2 className='text-xl font-extrabold text-gray-900'>Assistant de démonstration (facultatif)</h2>
               <p className='mt-3 text-sm text-gray-500 leading-relaxed'>
-                Répondez aux questions pour confirmer votre aptitude à donner.
+                Posez des questions générales et fictives. N’indiquez aucune donnée médicale ou personnelle.
               </p>
 
               <div className='mt-6 h-80 overflow-y-auto border border-gray-100 rounded-xl bg-gray-50 p-4'>
@@ -592,14 +576,15 @@ export default function CriticalAlertPage() {
                 <div ref={chatEndRef} />
               </div>
 
-              {isEligible === null && (
+              {(
                 <div className='mt-4 flex gap-2'>
                   <input
                     type='text'
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && sendChatMessage()}
-                    placeholder='Répondez à la question...'
+                    placeholder='Question générale (sans données personnelles)'
+                    maxLength={2000}
                     className='flex-1 px-4 py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none'
                     disabled={chatLoading}
                   />
@@ -614,38 +599,15 @@ export default function CriticalAlertPage() {
                 </div>
               )}
 
-              {isEligible !== null && (
-                <div className='mt-6 space-y-4'>
-                  <div className={`p-4 rounded-xl border ${isEligible ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
-                    <p className={`text-sm font-semibold ${isEligible ? 'text-emerald-800' : 'text-red-800'}`}>
-                      {isEligible 
-                        ? '✅ Vous êtes éligible pour donner !' 
-                        : '❌ Malheureusement, vous n’êtes pas éligible pour le moment.'}
-                    </p>
-                  </div>
-
-                  {isEligible ? (
-                    <button
-                      type='button'
-                      onClick={() => void handleAccept()}
-                      disabled={submitting}
-                      className='flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-4 text-base font-bold text-white transition-all shadow-md hover:bg-emerald-700 hover:shadow-lg active:scale-95 disabled:cursor-not-allowed disabled:opacity-60'
-                    >
-                      {submitting ? <LoaderCircle className='h-5 w-5 animate-spin' /> : <CheckCircle2 className='h-5 w-5' />}
-                      Accepter l’alerte
-                    </button>
-                  ) : (
-                    <button
-                      type='button'
-                      onClick={() => navigate('/donor/dashboard')}
-                      className='flex w-full items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-6 py-4 text-base font-bold text-gray-700 shadow-sm transition-all hover:bg-gray-50 active:scale-95'
-                    >
-                      <ArrowLeft className='h-5 w-5' />
-                      Retour au tableau de bord
-                    </button>
-                  )}
-                </div>
-              )}
+              <div className='mt-6 space-y-4'>
+                <p className='rounded-xl bg-amber-50 p-3 text-sm text-amber-900'>L’assistant ne confirme jamais l’aptitude médicale. Il s’agit uniquement d’une démonstration.</p>
+                <button type='button' onClick={() => void handleAccept()} disabled={submitting || Date.parse(alert.expires_at) <= Date.now()}
+                  className='flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-4 font-bold text-white disabled:opacity-60'>
+                  <CheckCircle2 className='h-5 w-5' /> Participer à la démonstration
+                </button>
+                <button type='button' onClick={() => setShowHealthVerification(false)}
+                  className='w-full rounded-xl border border-gray-200 bg-white px-6 py-3 font-bold text-gray-700'>Fermer l’assistant</button>
+              </div>
             </article>
           )}
         </section>

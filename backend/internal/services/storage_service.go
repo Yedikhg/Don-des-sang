@@ -30,7 +30,8 @@ func NewStorageService() *StorageService {
 }
 
 func (s *StorageService) UploadFile(file *utils.UploadedFile, bucket, ownerID string) (string, error) {
-	if s.supabaseURL == "" {
+	// License documents must always stay behind the authenticated API.
+	if s.supabaseURL == "" || bucket == "licenses" {
 		base := strings.TrimRight(os.Getenv("PUBLIC_API_URL"), "/")
 		if base == "" || database.DB == nil {
 			return "", fmt.Errorf("persistent file storage is not configured")

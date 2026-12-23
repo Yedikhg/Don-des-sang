@@ -1,11 +1,11 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { toast } from 'sonner'
 import LanguageSwitcher from '../components/LanguageSwitcher'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useApp } from '../context/AppContext'
-import { hospital as hospitalApi } from '../services/api'
+import { useApp } from '../context/useApp'
+import { hospital as hospitalApi, ApiError } from '../services/api'
 import {
   Zap,
   Users,
@@ -15,13 +15,11 @@ import {
   Video,
   QrCode,
   MapPin,
-  Phone,
   Droplets,
   TrendingUp,
   AlertTriangle,
   X,
   Loader2,
-  ChevronRight,
   LayoutDashboard,
   Bell,
   Settings,
@@ -144,14 +142,14 @@ export default function HospitalDashboard() {
     setSearchParams(searchParams, { replace: true })
   }
 
-  const setShowQRModal = (open: boolean) => {
+  const setShowQRModal = useCallback((open: boolean) => {
     if (open) {
       searchParams.set('modal', 'qr')
     } else {
       searchParams.delete('modal')
     }
     setSearchParams(searchParams, { replace: true })
-  }
+  }, [searchParams, setSearchParams])
 
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [alertForm, setAlertForm] = useState({ bloodType: 'O-' as BloodType, quantity: '1', expiresIn: '2', message: '' })
@@ -161,7 +159,6 @@ export default function HospitalDashboard() {
   const [alerts, setAlerts] = useState<HospitalAlert[]>([])
   const [activeAlert, setActiveAlert] = useState<HospitalAlert | null>(null)
   const [responses, setResponses] = useState<AlertStatusResponseRow[]>([])
-  const [qrDonorId, setQrDonorId] = useState<string | null>(null)
   const [manualDonorId, setManualDonorId] = useState('')
   const [scannerStatus, setScannerStatus] = useState<string>(() => t('hospital_dashboard.qr_modal.initializing'))
   const [scannerReady, setScannerReady] = useState(false)
@@ -195,7 +192,7 @@ export default function HospitalDashboard() {
     [donorsWithValidCoords],
   )
 
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     if (!token) return
     try {
       const [s, a] = await Promise.all([
@@ -219,7 +216,7 @@ export default function HospitalDashboard() {
           try {
             const st = await hospitalApi.getAlertStatus(al.id)
             const payload = st.data as { alert: unknown; responses: unknown }
-            const responses = ((payload as any).responses ?? []) as AlertStatusResponseRow[]
+            const responses = Array.isArray(payload.responses) ? payload.responses as AlertStatusResponseRow[] : []
             return { alert: al, responses }
           } catch {
             return { alert: al, responses: [] as AlertStatusResponseRow[] }
@@ -238,14 +235,14 @@ export default function HospitalDashboard() {
       // Most common reason: token expired or missing. Route guard should handle missing token,
       // but keep a safe fallback to avoid console spam.
       const msg = (err as Error)?.message ?? ''
-      if (msg.toLowerCase().includes('authorization') || msg.includes('401')) {
+      if ((err instanceof ApiError && err.status === 401) || msg.toLowerCase().includes('authorization')) {
         toast.error('Session expirée. Merci de vous reconnecter.')
         logout()
         navigate('/login')
         return
       }
     }
-  }
+  }, [token, logout, navigate])
 
   useEffect(() => {
     // Extra safety (route is already protected in App.tsx)
@@ -255,7 +252,7 @@ export default function HospitalDashboard() {
       return
     }
     refresh()
-  }, [token, userType])
+  }, [token, userType, navigate, refresh])
 
   useEffect(() => {
     // Lightweight polling so hospitals see donors "en route" quickly.
@@ -265,7 +262,7 @@ export default function HospitalDashboard() {
       void refresh()
     }, 5000)
     return () => clearInterval(t)
-  }, [token])
+  }, [token, refresh])
 
   const handleLaunchAlert = async () => {
     if (!alertForm.bloodType || !alertForm.quantity || !alertForm.expiresIn) {
@@ -306,7 +303,6 @@ export default function HospitalDashboard() {
     }
     try {
       await hospitalApi.verifyDonor({ donor_id: donorId, alert_id: activeAlert.id })
-      setQrDonorId(donorId)
       setShowQRModal(false)
       toast.success(t('hospital_dashboard.donor_arrival_confirmed'))
       await refresh()
@@ -353,8 +349,9 @@ export default function HospitalDashboard() {
     setScannerReady(false)
   }
 
-  const applyScannedPayload = async (raw: string) => {
-    if (!activeAlert || scanBusyRef.current) return
+  const activeAlertId = activeAlert?.id
+  const applyScannedPayload = useCallback(async (raw: string) => {
+    if (!activeAlertId || scanBusyRef.current) return
     scanBusyRef.current = true
     try {
       let confirmationCode: string | undefined
@@ -375,7 +372,7 @@ export default function HospitalDashboard() {
 
       setScannerStatus(t('hospital_dashboard.qr_modal.qr_detected'))
       await hospitalApi.verifyDonor({
-        alert_id: activeAlert.id,
+        alert_id: activeAlertId,
         donor_id: donorId,
         confirmation_code: confirmationCode,
       })
@@ -389,7 +386,7 @@ export default function HospitalDashboard() {
     } finally {
       scanBusyRef.current = false
     }
-  }
+  }, [activeAlertId, refresh, setShowQRModal, t])
 
   useEffect(() => {
     if (!showQRModal) {
@@ -419,7 +416,7 @@ export default function HospitalDashboard() {
         }
         setScannerReady(true)
 
-        const BarcodeDetectorCtor = (window as any).BarcodeDetector
+        const BarcodeDetectorCtor = (window as Window & { BarcodeDetector?: new (options: { formats: string[] }) => { detect: (source: HTMLVideoElement) => Promise<{ rawValue: string }[]> } }).BarcodeDetector
         if (!BarcodeDetectorCtor) {
           setScannerStatus(t('hospital_dashboard.qr_scanner_unavailable'))
           return
@@ -455,7 +452,7 @@ export default function HospitalDashboard() {
       cancelled = true
       stopScanner()
     }
-  }, [showQRModal, activeAlert?.id])
+  }, [showQRModal, applyScannedPayload, t])
 
   if (!currentUser) return null;
 

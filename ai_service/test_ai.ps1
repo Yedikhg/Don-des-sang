@@ -77,7 +77,7 @@ $chat2 = @{
 Test-Endpoint "Chat step 2 (reponse positive)" "POST" "$BASE/chat" $chat2
 
 # ── 6. Chat reponse negative ──────────────────────────────────────────────────
-Write-Host "`n[6] POST /chat (donneur non eligible)"
+Write-Host "`n[6] POST /chat (orientation vers centre de don)"
 $chatNeg = @{
     message    = "Non j ai ete malade la semaine derniere"
     donor_name = "Hassan"
@@ -85,8 +85,8 @@ $chatNeg = @{
     history    = @()
 }
 $negResult = Test-Endpoint "Chat reponse negative (malade)" "POST" "$BASE/chat" $chatNeg
-if ($negResult -and $negResult.eligible -eq $false) {
-    Write-Host "  [OK] Eligible=false detecte correctement" -ForegroundColor Green
+if ($negResult -and $null -eq $negResult.eligible) {
+    Write-Host "  [OK] Aucun verdict médical donné" -ForegroundColor Green
 }
 
 # ── 7. Motivate critical ──────────────────────────────────────────────────────

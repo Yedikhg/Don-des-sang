@@ -1,40 +1,38 @@
 const API = import.meta.env.VITE_API_URL ?? '/api/v1'
 const AI  = import.meta.env.VITE_AI_URL  ?? '/ai'
-const DEBUG = (import.meta.env.VITE_DEBUG_API ?? 'false').toString().toLowerCase() === 'true'
+import { getSessionToken } from './session'
 
-function getToken(): string | null {
-  return localStorage.getItem('token')
+export class ApiError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
 }
 
-async function req<T>(url: string, opts: RequestInit = {}): Promise<T> {
-  const token = getToken()
-  if (DEBUG) {
-    console.log('[API] Request to:', url)
-    console.log('[API] Token:', token ? token.substring(0, 12) + '...' : 'NO TOKEN')
-  }
-  
-  const headers: Record<string, string> = {
-    ...(opts.headers as Record<string, string>),
-  }
+async function req<T>(url: string, opts: RequestInit = {}, authenticated = true): Promise<T> {
+  const headers = new Headers(opts.headers)
   const isFormDataBody = typeof FormData !== 'undefined' && opts.body instanceof FormData
-  if (!isFormDataBody && !headers['Content-Type']) headers['Content-Type'] = 'application/json'
-  if (token) headers['Authorization'] = `Bearer ${token}`
-
-  if (DEBUG) console.log('[API] Headers:', headers)
-
-  const fetchOpts: RequestInit = { ...opts, headers, cache: 'no-store' }
-  const res = await fetch(url, fetchOpts)
+  if (!isFormDataBody && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  const token = authenticated ? getSessionToken() : null
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const res = await fetch(url, { ...opts, headers, cache: 'no-store' })
   const contentType = res.headers.get('content-type') ?? ''
-  const json = contentType.includes('application/json') ? await res.json() : null
-  
-  if (DEBUG) console.log('[API] Response status:', res.status)
-  if (!res.ok) {
-    if (DEBUG) console.error('[API] Error response:', json)
-    throw new Error((json as any)?.error ?? (json as any)?.message ?? `HTTP ${res.status}`)
+  let json: unknown = null
+  if (contentType.includes('application/json')) {
+    try {
+      json = await res.json()
+    } catch {
+      throw new ApiError(res.status, 'Réponse JSON invalide')
+    }
   }
-  
-  if (DEBUG) console.log('[API] Success response:', json)
-  return (json ?? ({} as unknown)) as T
+  if (!res.ok) {
+    const details = json && typeof json === 'object' ? json as Record<string, unknown> : {}
+    const message = details.error ?? details.message
+    throw new ApiError(res.status, typeof message === 'string' ? message : `HTTP ${res.status}`)
+  }
+  if (json === null) throw new ApiError(res.status, 'Réponse JSON manquante')
+  return json as T
 }
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
@@ -64,16 +62,39 @@ export interface AuthResponse {
   }
 }
 
-export const auth = {
-  registerDonor: (p: RegisterDonorPayload) =>
-    req<{ data: AuthResponse }>(`${API}/auth/register`, {
-      method: 'POST',
-      body: JSON.stringify({ ...p, role: 'donor' }),
-    }),
+export function isValidRegistrationEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+}
 
-  registerHospital: (p: RegisterHospitalPayload) => {
+export function isValidRegistrationPassword(password: string): boolean {
+  const size = new TextEncoder().encode(password).length
+  return size >= 8 && size <= 72
+}
+
+export function isValidCoordinates(latitude: number, longitude: number): boolean {
+  return Number.isFinite(latitude) && Math.abs(latitude) <= 90
+    && Number.isFinite(longitude) && Math.abs(longitude) <= 180
+}
+
+function validateRegistration(p: { email: string; password: string; latitude: number; longitude: number }) {
+  if (!isValidRegistrationEmail(p.email)) throw new Error('Adresse e-mail invalide')
+  if (!isValidRegistrationPassword(p.password)) throw new Error('Le mot de passe doit contenir entre 8 et 72 octets')
+  if (!isValidCoordinates(p.latitude, p.longitude)) throw new Error('Coordonnées invalides')
+}
+
+export const auth = {
+  registerDonor: async (p: RegisterDonorPayload) => {
+    validateRegistration(p)
+    return req<{ data: AuthResponse }>(`${API}/auth/register`, {
+      method: 'POST',
+      body: JSON.stringify({ ...p, email: p.email.trim(), role: 'donor' }),
+    }, false)
+  },
+
+  registerHospital: async (p: RegisterHospitalPayload) => {
+    validateRegistration(p)
     const fd = new FormData()
-    fd.append('email', p.email)
+    fd.append('email', p.email.trim())
     fd.append('password', p.password)
     fd.append('role', 'hospital')
     fd.append('first_name', p.first_name)
@@ -86,13 +107,13 @@ export const auth = {
     return req<{ data: AuthResponse }>(`${API}/auth/register`, {
       method: 'POST',
       body: fd,
-    })
+    }, false)
   },
 
   login: (p: LoginPayload) =>
     req<{ data: AuthResponse }>(`${API}/auth/login`, {
       method: 'POST', body: JSON.stringify(p),
-    }),
+    }, false),
 
   me: () => req<{ data: AuthResponse['user'] }>(`${API}/auth/me`),
 }
@@ -140,9 +161,10 @@ export interface DonorAlertDetail {
 
 /** Backend GET /donors/alerts/:id utilise hospital_lat / hospital_lng / quantity_units / hospital_phone. */
 export function normalizeDonorAlertDetail(raw: unknown): DonorAlertDetail {
+  if (!raw || typeof raw !== 'object') throw new Error("Alerte invalide")
   const r = raw as Record<string, unknown>
-  const lat = Number(r.latitude ?? r.hospital_lat)
-  const lng = Number(r.longitude ?? r.hospital_lng)
+  const lat = Number(r.latitude ?? r.hospital_lat ?? NaN)
+  const lng = Number(r.longitude ?? r.hospital_lng ?? NaN)
   const units = Number(r.units_needed ?? r.quantity_units)
   const dist = Number(r.distance_km)
   const created = typeof r.created_at === 'string' ? r.created_at : ''
@@ -159,22 +181,14 @@ export function normalizeDonorAlertDetail(raw: unknown): DonorAlertDetail {
       : 'high'
   const video = typeof r.video_url === 'string' ? r.video_url : undefined
 
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
     throw new Error("Coordonnées de l'hôpital manquantes ou invalides")
   }
 
-  let expiresAt = expiresRaw
-  if (!expiresAt && created) {
-    const t = new Date(created).getTime()
-    if (!Number.isNaN(t)) {
-      expiresAt = new Date(t + 120 * 60 * 1000).toISOString()
-    } else {
-      expiresAt = new Date(Date.now() + 120 * 60 * 1000).toISOString()
-    }
+  if (!expiresRaw || !Number.isFinite(Date.parse(expiresRaw))) {
+    throw new Error("Date d’expiration indisponible ou invalide")
   }
-  if (!expiresAt) {
-    expiresAt = new Date(Date.now() + 120 * 60 * 1000).toISOString()
-  }
+  const expiresAt = expiresRaw
 
   return {
     id: String(r.id ?? ''),
@@ -189,6 +203,20 @@ export function normalizeDonorAlertDetail(raw: unknown): DonorAlertDetail {
     created_at: created || new Date().toISOString(),
     expires_at: expiresAt,
     ...(video ? { video_url: video } : {}),
+  }
+}
+
+// Only transport failures may use a matching, unexpired map snapshot.
+// Server rejections (including 404/403) must never be bypassed by cache.
+export function getOfflineCachedAlert(error: unknown, raw: string | null, alertId: string): DonorAlertDetail | null {
+  if (!(error instanceof TypeError) || !raw) return null
+  try {
+    const parsed = JSON.parse(raw) as { alert_id?: string; cached_alert?: unknown }
+    if (parsed.alert_id !== alertId) return null
+    const detail = normalizeDonorAlertDetail(parsed.cached_alert)
+    return detail.id === alertId && Date.parse(detail.expires_at) > Date.now() ? detail : null
+  } catch {
+    return null
   }
 }
 
@@ -277,17 +305,15 @@ export const hospital = {
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
 
 export const ai = {
-  chat: (message: string, history: ChatMessage[], donor_name: string, blood_type: string) =>
-    fetch(`${AI}/chat`, {
+  chat: async (message: string, history: ChatMessage[]) => {
+    if (!message.trim() || message.length > 2000) throw new Error('Message vide ou trop long (2000 caractères maximum)')
+    const result = await req<unknown>(`${AI}/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, history, donor_name, blood_type }),
-    }).then(r => r.json()) as Promise<{ reply: string; eligible: boolean | null }>,
-
-  motivate: (donor_name: string, blood_type: string, hospital_name: string, distance_km: number, urgency = 'high') =>
-    fetch(`${AI}/motivate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ donor_name, blood_type, hospital_name, distance_km, urgency }),
-    }).then(r => r.json()) as Promise<{ title: string; body: string }>,
+      body: JSON.stringify({ message, history: history.slice(-40).map(item => ({ role: item.role, content: item.content.slice(0, 2000) })) }),
+    }, false)
+    if (!result || typeof result !== 'object' || !('reply' in result) || typeof result.reply !== 'string' || !result.reply.trim()) {
+      throw new Error('Réponse de l’assistant invalide')
+    }
+    return { reply: result.reply, eligible: null }
+  },
 }
