@@ -14,12 +14,13 @@ import {
   User,
   Bot,
 } from 'lucide-react'
-import { useEffect, useMemo, useState, useRef } from 'react'
+import { useEffect, useMemo, useState, useRef, useCallback } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import ConfirmationQr from '../components/ConfirmationQr'
-import { donor as donorApi, ai as aiApi, type DonorAlertDetail, type ChatMessage } from '../services/api'
+import { auth as authApi, donor as donorApi, ai as aiApi, type DonorAlertDetail, type ChatMessage } from '../services/api'
 import { pushDonorGpsToServer } from '../lib/donorLocationSync'
+import { activeMatches, visiblePolling } from '../lib/donorWorkflow'
 
 const demoAlert: DonorAlertDetail = {
   id: 'demo',
@@ -84,6 +85,8 @@ export default function CriticalAlertPage() {
   const [accepted, setAccepted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [confirmationCode, setConfirmationCode] = useState<string | null>(null)
+  const [mayParticipate, setMayParticipate] = useState(isDemo)
+  const mutation = useRef(false)
   
   const [showHealthVerification, setShowHealthVerification] = useState(false)
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
@@ -93,22 +96,30 @@ export default function CriticalAlertPage() {
 
   const emergencyMeta = useMemo(() => getEmergencyMeta(alert?.emergency_level), [alert?.emergency_level])
 
-  async function loadAlert(alertId: string) {
-    setLoading(true)
-    setError(null)
-    setAccepted(false)
-
+  const loadAlert = useCallback(async (signal: AbortSignal) => {
+    if (!id || isDemo || mutation.current) return
     try {
-      const data = await donorApi.getAlert(alertId)
+      const [data, activeRes, account] = await Promise.all([
+        donorApi.getAlert(id), donorApi.activeResponse(), authApi.me(),
+      ])
+      if (signal.aborted || mutation.current) return
       setAlert(data)
+      setError(null)
+      const matching = activeMatches(activeRes.data, id)
+      setAccepted(matching)
+      setConfirmationCode(matching ? activeRes.data?.confirmation_code ?? null : null)
+      setMayParticipate(!activeRes.data && account.data.status === 'available')
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Impossible de récupérer cette alerte'
+      if (signal.aborted || mutation.current) return
       setAlert(null)
-      setError(message)
+      setError(err instanceof Error ? err.message : 'Impossible de récupérer cette alerte')
+      setAccepted(false)
+      setConfirmationCode(null)
+      setMayParticipate(false)
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
-  }
+  }, [id, isDemo])
 
   useEffect(() => {
     if (!id) {
@@ -117,20 +128,20 @@ export default function CriticalAlertPage() {
       setError('Alerte introuvable')
       return
     }
-
     if (isDemo) {
       setAlert(demoAlert)
       setLoading(false)
       setError(null)
       setAccepted(false)
+      setMayParticipate(true)
       return
     }
-
-    void loadAlert(id)
-  }, [id, isDemo])
+    setLoading(true)
+    return visiblePolling(loadAlert)
+  }, [id, isDemo, loadAlert])
 
   async function handleAccept() {
-    if (!id || !alert || submitting || (!isDemo && Date.parse(alert.expires_at) <= Date.now())) {
+    if (!id || !alert || mutation.current || !mayParticipate || (!isDemo && Date.parse(alert.expires_at) <= Date.now())) {
       return
     }
 
@@ -140,23 +151,13 @@ export default function CriticalAlertPage() {
       return
     }
 
+    mutation.current = true
     setSubmitting(true)
 
     try {
       const res = await donorApi.respond(alert.id || id, true)
       const code = res?.data?.confirmation_code ?? null
-      if (code) {
-        setConfirmationCode(code)
-        sessionStorage.setItem(`confirmation_code_${alert.id || id}`, code)
-        sessionStorage.setItem(
-          'active_donation_context',
-          JSON.stringify({
-            alert_id: alert.id || id,
-            confirmation_code: code,
-            updated_at: new Date().toISOString(),
-          })
-        )
-      }
+      setConfirmationCode(code)
       if (navigator.geolocation) {
         navigator.geolocation.getCurrentPosition(
           (pos) => {
@@ -168,13 +169,12 @@ export default function CriticalAlertPage() {
       }
       setAccepted(true)
       toast.success('Votre réponse a bien été envoyée')
-      setTimeout(() => {
-        navigate(`/donor/navigation/${alert.id || id}`)
-      }, 900)
+      navigate(`/donor/navigation/${alert.id || id}`)
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Impossible d’accepter cette alerte'
       toast.error(message)
     } finally {
+      mutation.current = false
       setSubmitting(false)
     }
   }
@@ -220,7 +220,7 @@ export default function CriticalAlertPage() {
   }, [chatMessages, chatLoading])
 
   async function handleDecline() {
-    if (!id || submitting) {
+    if (!id || mutation.current) {
       return
     }
 
@@ -229,20 +229,22 @@ export default function CriticalAlertPage() {
       return
     }
 
+    mutation.current = true
     setSubmitting(true)
 
     try {
       await donorApi.respond(alert?.id || id, false)
-      toast.success('Votre refus a bien été enregistré')
+      setConfirmationCode(null)
+      setAccepted(false)
+      toast.success(accepted ? 'Votre participation a été abandonnée' : 'Votre refus a bien été enregistré')
       navigate('/donor/dashboard')
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Impossible de refuser cette alerte'
       toast.error(message)
+    } finally {
+      mutation.current = false
       setSubmitting(false)
-      return
     }
-
-    setSubmitting(false)
   }
 
   if (loading) {
@@ -271,7 +273,7 @@ export default function CriticalAlertPage() {
             {id ? (
               <button
                 type='button'
-                onClick={() => void loadAlert(id)}
+                onClick={() => void loadAlert(new AbortController().signal)}
                 className='rounded-lg border border-rose-200 bg-white px-5 py-2.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 shadow-sm'
               >
                 Réessayer
@@ -323,7 +325,7 @@ export default function CriticalAlertPage() {
           <p className='mt-3 text-sm text-gray-500'>
             {isDemo
               ? 'Vous avez simulé une acceptation d’alerte. Aucun enregistrement réel n’a été créé.'
-              : 'Votre acceptation a été enregistrée et transmise à l’équipe hospitalière.'}
+              : 'Votre participation à la démonstration est enregistrée dans le système.'}
           </p>
 
           <div className='mt-8 grid gap-4 rounded-xl border border-gray-100 bg-gray-50 p-6 text-left md:grid-cols-2'>
@@ -374,6 +376,12 @@ export default function CriticalAlertPage() {
                 Contacter l’hôpital
               </a>
             ) : null}
+            {!isDemo && (
+              <button type="button" onClick={() => void handleDecline()} disabled={submitting}
+                className='rounded-lg border border-gray-200 bg-white px-5 py-2.5 text-sm font-semibold text-gray-700 transition-all hover:bg-gray-50 shadow-sm hover:shadow-md active:scale-95'>
+                Abandonner la participation
+              </button>
+            )}
           </div>
         </motion.div>
       </div>
@@ -519,7 +527,8 @@ export default function CriticalAlertPage() {
                   Ouvrir l’assistant facultatif
                 </button>
 
-                <button type='button' onClick={() => void handleAccept()} disabled={submitting || Date.parse(alert.expires_at) <= Date.now()}
+                {alert.message && <p className="rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-700">{alert.message}</p>}
+                <button type='button' onClick={() => void handleAccept()} disabled={submitting || !mayParticipate || Date.parse(alert.expires_at) <= Date.now()}
                   className='flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-4 text-base font-bold text-white disabled:opacity-60'>
                   <CheckCircle2 className='h-5 w-5' /> Participer à la démonstration
                 </button>
@@ -601,7 +610,7 @@ export default function CriticalAlertPage() {
 
               <div className='mt-6 space-y-4'>
                 <p className='rounded-xl bg-amber-50 p-3 text-sm text-amber-900'>L’assistant ne confirme jamais l’aptitude médicale. Il s’agit uniquement d’une démonstration.</p>
-                <button type='button' onClick={() => void handleAccept()} disabled={submitting || Date.parse(alert.expires_at) <= Date.now()}
+                <button type='button' onClick={() => void handleAccept()} disabled={submitting || !mayParticipate || Date.parse(alert.expires_at) <= Date.now()}
                   className='flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-4 font-bold text-white disabled:opacity-60'>
                   <CheckCircle2 className='h-5 w-5' /> Participer à la démonstration
                 </button>

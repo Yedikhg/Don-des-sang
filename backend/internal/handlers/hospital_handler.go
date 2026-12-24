@@ -38,22 +38,23 @@ func NewHospitalHandler() *HospitalHandler {
 func (h *HospitalHandler) CreateAlert(c *fiber.Ctx) error {
 	hospitalID := auth.GetUserID(c)
 
-	if !config.App.DemoMode {
-		var verified bool
-		err := database.DB.QueryRow("SELECT is_verified FROM hospital_verifications WHERE user_id=$1", hospitalID).Scan(&verified)
-		if errors.Is(err, sql.ErrNoRows) {
-			return utils.ErrorResponse(c, fiber.StatusForbidden, "Hospital not verified. Please wait for admin approval.")
-		}
-		if err != nil {
-			return utils.ErrorResponse(c, 500, "Unable to verify hospital")
-		}
-		if !verified {
-			return utils.ErrorResponse(c, 403, "Hospital not verified. Please wait for admin approval.")
-		}
+	var verification string
+	var reviewed bool
+	err := database.DB.QueryRow(`SELECT verification_status,reviewed_at IS NOT NULL FROM hospital_verifications WHERE user_id=$1`, hospitalID).Scan(&verification, &reviewed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return utils.ErrorResponse(c, 403, "Hospital registration required")
+	}
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to verify hospital")
+	}
+	if !canCreateHospitalAlert(verification, reviewed) {
+		return utils.ErrorResponse(c, 403, "Hospital not authorized to create an alert")
 	}
 
 	var lat, lng float64
-	_ = database.DB.QueryRow("SELECT latitude, longitude FROM users WHERE id = $1", hospitalID).Scan(&lat, &lng)
+	if err = database.DB.QueryRow("SELECT latitude, longitude FROM users WHERE id=$1 AND role='hospital'", hospitalID).Scan(&lat, &lng); err != nil || !validCoordinates(lat, lng) {
+		return utils.ErrorResponse(c, 403, "Hospital profile or location unavailable")
+	}
 
 	bloodType := models.BloodType(c.FormValue("blood_type"))
 	if len(models.GetCompatibleDonorTypes(bloodType)) == 0 {
@@ -64,6 +65,10 @@ func (h *HospitalHandler) CreateAlert(c *fiber.Ctx) error {
 		return utils.ErrorResponse(c, 400, "quantity_units must be between 1 and 100")
 	}
 
+	message := strings.TrimSpace(c.FormValue("message"))
+	if len([]rune(message)) > 500 {
+		return utils.ErrorResponse(c, 400, "Alert message must contain at most 500 characters")
+	}
 	videoURL := ""
 	videoFile, err := utils.ExtractVideoFile(c, "video", config.App.MaxUploadSize)
 	if err == nil {
@@ -82,15 +87,28 @@ func (h *HospitalHandler) CreateAlert(c *fiber.Ctx) error {
 
 	alertID := uuid.New().String()
 	var expiresAt, createdAt time.Time
-	err = database.DB.QueryRow(`
-		INSERT INTO alerts (id, hospital_id, blood_type, quantity_units, video_url, status, latitude, longitude, expires_at)
-		VALUES ($1,$2,$3,$4,$5,'active',$6,$7, NOW() + $8 * interval '1 hour') RETURNING expires_at,created_at`,
-		alertID, hospitalID, string(bloodType), quantityUnits, videoURL, lat, lng, expiresInHours,
+	ctx, cancel := context.WithTimeout(c.UserContext(), 5*time.Second)
+	defer cancel()
+	tx, err := database.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return utils.ErrorResponse(c, 503, "Database unavailable")
+	}
+	defer tx.Rollback()
+	if err = tx.QueryRowContext(ctx, `SELECT verification_status,reviewed_at IS NOT NULL FROM hospital_verifications WHERE user_id=$1 FOR UPDATE`, hospitalID).Scan(&verification, &reviewed); err != nil || !canCreateHospitalAlert(verification, reviewed) {
+		return utils.ErrorResponse(c, 403, "Hospital not authorized to create an alert")
+	}
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO alerts (id, hospital_id, blood_type, quantity_units, video_url, status, latitude, longitude, expires_at,message)
+		VALUES ($1,$2,$3,$4,$5,'active',$6,$7, NOW() + $8 * interval '1 hour',$9) RETURNING expires_at,created_at`,
+		alertID, hospitalID, string(bloodType), quantityUnits, videoURL, lat, lng, expiresInHours, message,
 	).Scan(&expiresAt, &createdAt)
 	if err != nil {
 		return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Error creating alert: "+err.Error())
 	}
 
+	if err = tx.Commit(); err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to save alert")
+	}
 	compatibleTypes := models.GetCompatibleDonorTypes(bloodType)
 	donors, _ := h.findNearbyDonors(lat, lng, compatibleTypes, 5000)
 
@@ -147,7 +165,7 @@ func (h *HospitalHandler) CreateAlert(c *fiber.Ctx) error {
 	alert := models.Alert{
 		ID: alertID, HospitalID: hospitalID,
 		BloodType: bloodType, QuantityUnits: quantityUnits,
-		VideoURL: videoURL, Status: models.AlertStatusActive,
+		VideoURL: videoURL, Message: message, Status: models.AlertStatusActive,
 		Latitude: lat, Longitude: lng, MatchedDonors: matchedCount, ExpiresAt: expiresAt, CreatedAt: createdAt,
 	}
 	return utils.CreatedResponse(c, alert)
@@ -157,28 +175,11 @@ func (h *HospitalHandler) CreateAlert(c *fiber.Ctx) error {
 func (h *HospitalHandler) Stats(c *fiber.Ctx) error {
 	hospitalID := auth.GetUserID(c)
 
-	var alertsThisMonth, activeAlerts int
-	_ = database.DB.QueryRow(`
-		SELECT COUNT(*)
-		FROM alerts
-		WHERE hospital_id = $1
-		  AND created_at >= date_trunc('month', now())`, hospitalID,
-	).Scan(&alertsThisMonth)
-	_ = database.DB.QueryRow(
-		"SELECT COUNT(*) FROM alerts WHERE hospital_id = $1 AND status = 'active'", hospitalID,
-	).Scan(&activeAlerts)
-
-	var donorsInRadius, donorsNotified, donorsResponded, donorsArrived int
-	_ = database.DB.QueryRow(`
-		SELECT
-			COALESCE(SUM(il.donors_in_radius), 0),
-			COALESCE(SUM(il.donors_notified), 0),
-			COALESCE(SUM(il.donors_responded), 0),
-			COALESCE(SUM(il.donors_arrived), 0)
-		FROM impact_logs il
-		JOIN alerts a ON a.id = il.alert_id
-		WHERE a.hospital_id = $1`, hospitalID,
-	).Scan(&donorsInRadius, &donorsNotified, &donorsResponded, &donorsArrived)
+	var alertsThisMonth, activeAlerts, donorsInRadius, donorsNotified, donorsResponded, donorsArrived int
+	err := database.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM alerts WHERE hospital_id=$1 AND created_at>=date_trunc('month',now())),(SELECT COUNT(*) FROM alerts WHERE hospital_id=$1 AND status='active' AND expires_at>NOW()),(SELECT COALESCE(SUM(il.donors_in_radius),0) FROM impact_logs il JOIN alerts a ON a.id=il.alert_id WHERE a.hospital_id=$1),(SELECT COALESCE(SUM(il.donors_notified),0) FROM impact_logs il JOIN alerts a ON a.id=il.alert_id WHERE a.hospital_id=$1),(SELECT COUNT(*) FROM alert_responses r JOIN alerts a ON a.id=r.alert_id WHERE a.hospital_id=$1 AND r.status IN ('accepted','en_route','completed')),(SELECT COUNT(*) FROM alert_responses r JOIN alerts a ON a.id=r.alert_id WHERE a.hospital_id=$1 AND r.status='completed')`, hospitalID).Scan(&alertsThisMonth, &activeAlerts, &donorsInRadius, &donorsNotified, &donorsResponded, &donorsArrived)
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to read hospital statistics")
+	}
 
 	type SeriesRow struct {
 		Day       string `json:"day"`
@@ -186,34 +187,20 @@ func (h *HospitalHandler) Stats(c *fiber.Ctx) error {
 		Donations int    `json:"dons"`
 	}
 	series := []SeriesRow{}
-	rows, err := database.DB.Query(`
-		WITH days AS (
-			SELECT generate_series(current_date - interval '6 day', current_date, interval '1 day')::date AS d
-		)
-		SELECT
-			to_char(days.d, 'Dy') AS day,
-			COALESCE(SUM(CASE WHEN ar.status IN ('en_route','completed') THEN 1 ELSE 0 END), 0) AS responses,
-			COALESCE(SUM(CASE WHEN ar.status = 'completed' THEN 1 ELSE 0 END), 0) AS donations
-		FROM days
-		LEFT JOIN alerts a
-			ON a.hospital_id = $1
-			AND a.created_at::date = days.d
-		LEFT JOIN alert_responses ar
-			ON ar.alert_id = a.id
-			AND ar.created_at::date = days.d
-		GROUP BY days.d
-		ORDER BY days.d ASC`, hospitalID,
-	)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r SeriesRow
-			_ = rows.Scan(&r.Day, &r.Responses, &r.Donations)
-			series = append(series, r)
-		}
+	rows, err := database.DB.Query(`WITH days AS (SELECT generate_series(current_date-interval '6 days',current_date,interval '1 day')::date d) SELECT to_char(d,'Dy'),(SELECT COUNT(*) FROM alert_responses r JOIN alerts a ON a.id=r.alert_id WHERE a.hospital_id=$1 AND r.created_at::date=days.d AND r.status IN ('accepted','en_route','completed')),(SELECT COUNT(*) FROM alert_responses r JOIN alerts a ON a.id=r.alert_id WHERE a.hospital_id=$1 AND r.updated_at::date=days.d AND r.status='completed') FROM days ORDER BY d`, hospitalID)
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to read hospital history")
 	}
-	if series == nil {
-		series = []SeriesRow{}
+	defer rows.Close()
+	for rows.Next() {
+		var r SeriesRow
+		if err = rows.Scan(&r.Day, &r.Responses, &r.Donations); err != nil {
+			return utils.ErrorResponse(c, 500, "Unable to read hospital history")
+		}
+		series = append(series, r)
+	}
+	if rows.Err() != nil {
+		return utils.ErrorResponse(c, 500, "Unable to read hospital history")
 	}
 
 	return utils.SuccessResponse(c, fiber.Map{
@@ -239,7 +226,7 @@ func (h *HospitalHandler) MyAlerts(c *fiber.Ctx) error {
 		return utils.ErrorResponse(c, fiber.StatusUnauthorized, "Invalid user id")
 	}
 	rows, err := database.DB.Query(fmt.Sprintf(`
-		SELECT id, blood_type, quantity_units, video_url, status,
+		SELECT id,blood_type,quantity_units,video_url,CASE WHEN status='active' AND expires_at<=NOW() THEN 'expired' ELSE status END,
 		       latitude, longitude, created_at, completed_at, expires_at
 		FROM alerts WHERE hospital_id = '%s'
 		ORDER BY created_at DESC LIMIT 20`, hospitalID))
@@ -254,7 +241,7 @@ func (h *HospitalHandler) MyAlerts(c *fiber.Ctx) error {
 		var videoURL sql.NullString
 		var completedAt sql.NullTime
 		err := rows.Scan(&a.ID, &a.BloodType, &a.QuantityUnits, &videoURL,
-			&a.Status, &a.Latitude, &a.Longitude, &a.CreatedAt, &completedAt, &a.ExpiresAt)
+			&a.Status, &a.Latitude, &a.Longitude, &a.CreatedAt, &completedAt, &a.ExpiresAt, &a.Message)
 		if err != nil {
 			return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Error scanning alert: "+err.Error())
 		}
@@ -287,11 +274,11 @@ func (h *HospitalHandler) AlertStatus(c *fiber.Ctx) error {
 	var videoURL sql.NullString
 	err := database.DB.QueryRow(fmt.Sprintf(`
 		SELECT id, hospital_id, blood_type, quantity_units, video_url,
-		       status, latitude, longitude, created_at, expires_at
+		       CASE WHEN status='active' AND expires_at<=NOW() THEN 'expired' ELSE status END, latitude, longitude, created_at, expires_at,message
 		FROM alerts WHERE id = '%s' AND hospital_id = '%s'`,
 		alertID, hospitalID,
 	)).Scan(&alert.ID, &alert.HospitalID, &alert.BloodType, &alert.QuantityUnits,
-		&videoURL, &alert.Status, &alert.Latitude, &alert.Longitude, &alert.CreatedAt, &alert.ExpiresAt)
+		&videoURL, &alert.Status, &alert.Latitude, &alert.Longitude, &alert.CreatedAt, &alert.ExpiresAt, &alert.Message)
 	if errors.Is(err, sql.ErrNoRows) {
 		return utils.ErrorResponse(c, fiber.StatusNotFound, "Alert not found")
 	}
@@ -313,93 +300,119 @@ func (h *HospitalHandler) AlertStatus(c *fiber.Ctx) error {
 		DonorName  string                     `json:"donor_name"`
 		BloodType  models.BloodType           `json:"blood_type"`
 		Status     models.DonorResponseStatus `json:"status"`
-		Latitude   float64                    `json:"latitude"`
-		Longitude  float64                    `json:"longitude"`
-		DistanceKm float64                    `json:"distance_km"`
-		ETAMinutes int                        `json:"eta_minutes"`
+		Latitude   *float64                   `json:"latitude"`
+		Longitude  *float64                   `json:"longitude"`
+		DistanceKm *float64                   `json:"distance_km"`
+		ETAMinutes *int                       `json:"eta_minutes"`
 	}
-	var responses []ResponseRow
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT
-			ar.donor_id,
-			u.first_name||' '||u.last_name,
-			u.blood_type,
-			ar.status,
-			u.latitude,
-			u.longitude,
-			ST_DistanceSphere(
-				ST_MakePoint(u.longitude, u.latitude),
-				ST_MakePoint(a.longitude, a.latitude)
-			) / 1000.0 AS distance_km
-		FROM alert_responses ar
-		JOIN users u ON u.id = ar.donor_id
-		JOIN alerts a ON a.id = ar.alert_id
-		WHERE ar.alert_id = '%s' AND ar.status IN ('accepted','en_route','completed')
-		ORDER BY ar.updated_at ASC`, alertID))
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r ResponseRow
-			var bloodType sql.NullString
-			var distanceKm sql.NullFloat64
-			err := rows.Scan(&r.DonorID, &r.DonorName, &bloodType, &r.Status, &r.Latitude, &r.Longitude, &distanceKm)
-			if err != nil {
-				continue
-			}
-			// Treat legacy "accepted" as "en_route" for the hospital dashboard.
-			if r.Status == models.DonorResponseAccepted {
-				r.Status = models.DonorResponseEnRoute
-			}
-			if bloodType.Valid {
-				r.BloodType = models.BloodType(bloodType.String)
-			}
-			if distanceKm.Valid {
-				r.DistanceKm = distanceKm.Float64
-			}
-			// ETA model based on trip distance:
-			// short trips -> slower city speed, medium -> urban roads, long -> mixed roads.
-			avgSpeedKmh := 22.0
-			if r.DistanceKm > 5 {
-				avgSpeedKmh = 32.0
-			}
-			if r.DistanceKm > 15 {
-				avgSpeedKmh = 45.0
-			}
-			// Add fixed overhead for departure/parking/access.
-			baseMinutes := 4.0
-			r.ETAMinutes = int(baseMinutes + ((r.DistanceKm / avgSpeedKmh) * 60.0))
-			if r.Status != models.DonorResponseCompleted && r.ETAMinutes < 1 {
-				r.ETAMinutes = 1
-			}
-			if r.Status == models.DonorResponseCompleted {
-				r.ETAMinutes = 0
-			}
-			responses = append(responses, r)
+	responses := []ResponseRow{}
+	rows, err := database.DB.Query(`SELECT ar.donor_id,u.first_name||' '||u.last_name,u.blood_type,CASE WHEN ar.status='accepted' THEN 'en_route' ELSE ar.status END,
+  CASE WHEN ar.status IN ('accepted','en_route') AND a.status='active' AND a.expires_at>NOW() THEN u.latitude ELSE NULL END,
+  CASE WHEN ar.status IN ('accepted','en_route') AND a.status='active' AND a.expires_at>NOW() THEN u.longitude ELSE NULL END,
+  CASE WHEN ar.status IN ('accepted','en_route') AND a.status='active' AND a.expires_at>NOW() THEN ST_DistanceSphere(ST_MakePoint(u.longitude,u.latitude),ST_MakePoint(a.longitude,a.latitude))/1000.0 ELSE NULL END
+ FROM alert_responses ar JOIN users u ON u.id=ar.donor_id JOIN alerts a ON a.id=ar.alert_id WHERE ar.alert_id=$1 AND ar.status IN ('accepted','en_route','completed') ORDER BY ar.updated_at ASC`, alertID)
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to read alert responses")
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r ResponseRow
+		var bloodType sql.NullString
+		if err = rows.Scan(&r.DonorID, &r.DonorName, &bloodType, &r.Status, &r.Latitude, &r.Longitude, &r.DistanceKm); err != nil {
+			return utils.ErrorResponse(c, 500, "Unable to read response")
 		}
+		if bloodType.Valid {
+			r.BloodType = models.BloodType(bloodType.String)
+		}
+		if r.DistanceKm != nil {
+			distance := *r.DistanceKm
+			speed := 22.0
+			if distance > 5 {
+				speed = 32
+			}
+			if distance > 15 {
+				speed = 45
+			}
+			eta := int(4 + (distance/speed)*60)
+			r.ETAMinutes = &eta
+		}
+		responses = append(responses, r)
 	}
-	if responses == nil {
-		responses = []ResponseRow{}
+	if rows.Err() != nil {
+		return utils.ErrorResponse(c, 500, "Unable to read alert responses")
 	}
 	return utils.SuccessResponse(c, fiber.Map{"alert": alert, "responses": responses})
 }
 
 // PATCH /api/v1/hospitals/alerts/:id/complete
-func (h *HospitalHandler) CompleteAlert(c *fiber.Ctx) error {
-	alertID := c.Params("id")
-	hospitalID := auth.GetUserID(c)
-	result, err := database.DB.Exec(`
-		UPDATE alerts SET status='completed', completed_at=NOW(), updated_at=NOW()
-		WHERE id=$1 AND hospital_id=$2 AND status='active'`,
-		alertID, hospitalID,
-	)
+func (h *HospitalHandler) CompleteAlert(c *fiber.Ctx) error { return h.closeAlert(c, "completed") }
+func (h *HospitalHandler) CancelAlert(c *fiber.Ctx) error   { return h.closeAlert(c, "cancelled") }
+func (h *HospitalHandler) closeAlert(c *fiber.Ctx, decision string) error {
+	alertID, hospitalID := c.Params("id"), auth.GetUserID(c)
+	if _, err := uuid.Parse(alertID); err != nil {
+		return utils.ErrorResponse(c, 400, "Invalid alert id")
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if decision == "cancelled" && len(c.Body()) > 0 {
+		if err := c.BodyParser(&body); err != nil {
+			return utils.ErrorResponse(c, 400, "Invalid cancellation body")
+		}
+	}
+	body.Reason = strings.TrimSpace(body.Reason)
+	if len(body.Reason) > 500 {
+		return utils.ErrorResponse(c, 400, "Cancellation reason too long")
+	}
+	ctx, cancel := context.WithTimeout(c.UserContext(), 5*time.Second)
+	defer cancel()
+	tx, err := database.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Error completing alert")
+		return utils.ErrorResponse(c, 503, "Database unavailable")
 	}
-	n, _ := result.RowsAffected()
-	if n == 0 {
-		return utils.ErrorResponse(c, fiber.StatusNotFound, "Active alert not found")
+	defer tx.Rollback()
+	var status string
+	var units int
+	var unexpired bool
+	err = tx.QueryRowContext(ctx, `SELECT status,quantity_units,expires_at>NOW() FROM alerts WHERE id=$1 AND hospital_id=$2 FOR UPDATE`, alertID, hospitalID).Scan(&status, &units, &unexpired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return utils.ErrorResponse(c, 404, "Alert not found")
 	}
-	return utils.MessageResponse(c, "Alert marked as completed")
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to read alert")
+	}
+	if status == decision {
+		return utils.MessageResponse(c, "Alert already "+decision)
+	}
+	if status != "active" || !unexpired {
+		return utils.ErrorResponse(c, 409, "Alert is no longer active")
+	}
+	if decision == "completed" {
+		var completed int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM alert_responses WHERE alert_id=$1 AND status='completed'`, alertID).Scan(&completed); err != nil {
+			return utils.ErrorResponse(c, 500, "Unable to count confirmed donations")
+		}
+		if completed < units {
+			return utils.ErrorResponse(c, 409, "Confirmed donation target has not been reached; cancel if appropriate")
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE alerts SET status=$1::varchar,completed_at=CASE WHEN $1::varchar='completed' THEN NOW() ELSE completed_at END,closed_at=NOW(),cancellation_reason=$2,updated_at=NOW() WHERE id=$3`, decision, body.Reason, alertID); err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to close alert")
+	}
+	if err = releaseAvailableDonors(ctx, tx, alertID); err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to release donors")
+	}
+	if err = tx.Commit(); err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to save closure")
+	}
+	return utils.MessageResponse(c, "Alert marked as "+decision)
+}
+func releaseAvailableDonors(ctx context.Context, tx *sql.Tx, alertID string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE users u SET status='available',updated_at=NOW() WHERE u.status='busy' AND EXISTS(SELECT 1 FROM alert_responses r WHERE r.alert_id=$1 AND r.donor_id=u.id) AND NOT EXISTS(SELECT 1 FROM alert_responses r JOIN alerts a ON a.id=r.alert_id WHERE r.donor_id=u.id AND r.status IN ('accepted','en_route') AND a.status='active' AND a.expires_at>NOW())`, alertID)
+	return err
+}
+func canCreateHospitalAlert(status string, reviewed bool) bool {
+	return status == "approved" || (status == "pending" && !reviewed && config.App.DemoMode)
 }
 
 // POST /api/v1/hospitals/verify-donor
@@ -434,7 +447,8 @@ func (h *HospitalHandler) VerifyDonor(c *fiber.Ctx) error {
 	var alertStatus models.AlertStatus
 	var unexpired bool
 	var recipient models.BloodType
-	err = tx.QueryRowContext(ctx, `SELECT status,expires_at>NOW(),blood_type FROM alerts WHERE id=$1 AND hospital_id=$2 FOR UPDATE`, req.AlertID, hospitalID).Scan(&alertStatus, &unexpired, &recipient)
+	var needed int
+	err = tx.QueryRowContext(ctx, `SELECT status,expires_at>NOW(),blood_type,quantity_units FROM alerts WHERE id=$1 AND hospital_id=$2 FOR UPDATE`, req.AlertID, hospitalID).Scan(&alertStatus, &unexpired, &recipient, &needed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return utils.ErrorResponse(c, 403, "This alert does not belong to your hospital")
 	}
@@ -490,6 +504,13 @@ func (h *HospitalHandler) VerifyDonor(c *fiber.Ctx) error {
 	if n == 0 {
 		return utils.ErrorResponse(c, 404, "No accepted/en-route response found for this donor/alert")
 	}
+	var confirmed int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM alert_responses WHERE alert_id=$1 AND status='completed'`, req.AlertID).Scan(&confirmed); err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to count confirmed donations")
+	}
+	if confirmed > needed {
+		return utils.ErrorResponse(c, 409, "Donation target is already reached")
+	}
 	_, err = tx.ExecContext(ctx, `UPDATE users SET donation_count=donation_count+1, status=CASE WHEN EXISTS(SELECT 1 FROM alert_responses ar JOIN alerts a ON a.id=ar.alert_id WHERE ar.donor_id=$1 AND ar.status IN ('accepted','en_route') AND a.status='active' AND a.expires_at>NOW()) THEN 'busy' ELSE 'available' END,updated_at=NOW() WHERE id=$1`, donorID)
 	if err != nil {
 		return utils.ErrorResponse(c, 500, "Error recording donation count")
@@ -520,7 +541,7 @@ func (h *HospitalHandler) findNearbyDonors(lat, lng float64, bloodTypes []models
 		SELECT id, email, first_name, last_name, blood_type,
 		       latitude, longitude, donation_count, fcm_token
 		FROM users
-		WHERE role='donor' AND status='available'
+		WHERE role='donor' AND (status='available' OR (status='busy' AND NOT EXISTS(SELECT 1 FROM alert_responses r JOIN alerts a ON a.id=r.alert_id WHERE r.donor_id=users.id AND r.status IN ('accepted','en_route') AND a.status='active' AND a.expires_at>NOW())))
 		  AND blood_type IN (%s)
 		  AND ST_DWithin(
 		        ST_SetSRID(ST_MakePoint(longitude, latitude), 4326)::geography,

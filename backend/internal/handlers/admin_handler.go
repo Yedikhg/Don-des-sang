@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"urgence-sang/internal/auth"
 	"urgence-sang/internal/database"
 	"urgence-sang/internal/models"
 	"urgence-sang/pkg/utils"
@@ -14,74 +13,19 @@ type AdminHandler struct{}
 func NewAdminHandler() *AdminHandler { return &AdminHandler{} }
 
 // GET /api/v1/admin/pending-hospitals
-func (h *AdminHandler) PendingHospitals(c *fiber.Ctx) error {
-	rows, err := database.DB.Query(`
-		SELECT hv.id, hv.user_id, hv.hospital_name, hv.license_url, hv.created_at,
-		       u.email, u.first_name, u.last_name, u.phone
-		FROM hospital_verifications hv
-		JOIN users u ON u.id = hv.user_id
-		WHERE hv.is_verified = false
-		ORDER BY hv.created_at ASC`)
-	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Database error")
-	}
-	defer rows.Close()
+func (h *AdminHandler) PendingHospitals(c *fiber.Ctx) error { return h.listHospitalReviews(c, true) }
 
-	type Row struct {
-		ID           string `json:"id"`
-		UserID       string `json:"user_id"`
-		HospitalName string `json:"hospital_name"`
-		LicenseURL   string `json:"license_url"`
-		CreatedAt    string `json:"created_at"`
-		Email        string `json:"email"`
-		FirstName    string `json:"first_name"`
-		LastName     string `json:"last_name"`
-		Phone        string `json:"phone"`
-	}
-	list := []Row{}
-	for rows.Next() {
-		var r Row
-		if err := rows.Scan(&r.ID, &r.UserID, &r.HospitalName, &r.LicenseURL, &r.CreatedAt,
-			&r.Email, &r.FirstName, &r.LastName, &r.Phone); err != nil {
-			continue
-		}
-		list = append(list, r)
-	}
-	return utils.SuccessResponse(c, list)
-}
-
-// PATCH /api/v1/admin/verify-hospital/:id
-func (h *AdminHandler) VerifyHospital(c *fiber.Ctx) error {
-	verifyID := c.Params("id")
-	adminID := auth.GetUserID(c)
-	result, err := database.DB.Exec(`
-		UPDATE hospital_verifications
-		SET is_verified=true, verified_at=NOW(), verified_by_admin=$1
-		WHERE id=$2 AND is_verified=false`,
-		adminID, verifyID,
-	)
-	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Database error")
-	}
-	n, _ := result.RowsAffected()
-	if n == 0 {
-		return utils.ErrorResponse(c, fiber.StatusNotFound, "Record not found or already verified")
-	}
-	return utils.MessageResponse(c, "Hospital verified successfully")
-}
+// Legacy approval route delegates to the same guarded review transaction.
+func (h *AdminHandler) VerifyHospital(c *fiber.Ctx) error { return h.reviewHospital(c, "approved", "") }
 
 // GET /api/v1/admin/stats
 func (h *AdminHandler) Stats(c *fiber.Ctx) error {
 	var donors, hospitals, totalAlerts, completed, donations int
 	var totalNotified, totalArrived, availableDonors int
-	_ = database.DB.QueryRow("SELECT COUNT(*) FROM users WHERE role='donor'").Scan(&donors)
-	_ = database.DB.QueryRow("SELECT COUNT(*) FROM users WHERE role='donor' AND status='available'").Scan(&availableDonors)
-	_ = database.DB.QueryRow("SELECT COUNT(*) FROM hospital_verifications WHERE is_verified=true").Scan(&hospitals)
-	_ = database.DB.QueryRow("SELECT COUNT(*) FROM alerts").Scan(&totalAlerts)
-	_ = database.DB.QueryRow("SELECT COUNT(*) FROM alerts WHERE status='completed'").Scan(&completed)
-	_ = database.DB.QueryRow("SELECT COALESCE(SUM(donation_count),0) FROM users WHERE role='donor'").Scan(&donations)
-	_ = database.DB.QueryRow("SELECT COALESCE(SUM(donors_notified),0) FROM impact_logs").Scan(&totalNotified)
-	_ = database.DB.QueryRow("SELECT COALESCE(SUM(donors_arrived),0) FROM impact_logs").Scan(&totalArrived)
+	if err := database.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM users WHERE role='donor'),(SELECT COUNT(*) FROM users u WHERE role='donor' AND (status='available' OR (status='busy' AND NOT EXISTS(SELECT 1 FROM alert_responses r JOIN alerts a ON a.id=r.alert_id WHERE r.donor_id=u.id AND r.status IN ('accepted','en_route') AND a.status='active' AND a.expires_at>NOW())))),(SELECT COUNT(*) FROM hospital_verifications WHERE verification_status='approved'),(SELECT COUNT(*) FROM alerts),(SELECT COUNT(*) FROM alerts WHERE status='completed'),(SELECT COALESCE(SUM(donation_count),0) FROM users WHERE role='donor'),(SELECT COALESCE(SUM(donors_notified),0) FROM impact_logs),(SELECT COUNT(*) FROM alert_responses WHERE status='completed')`).Scan(&donors, &availableDonors, &hospitals, &totalAlerts, &completed, &donations, &totalNotified, &totalArrived); err != nil {
+		return utils.ErrorResponse(c, 500, "Unable to load administrator statistics")
+	}
+
 	return utils.SuccessResponse(c, fiber.Map{
 		"total_donors":       donors,
 		"available_donors":   availableDonors,
@@ -138,7 +82,7 @@ func (h *AdminHandler) ImpactReport(c *fiber.Ctx) error {
 // GET /api/v1/admin/alerts
 func (h *AdminHandler) AllAlerts(c *fiber.Ctx) error {
 	rows, err := database.DB.Query(`
-		SELECT a.id, a.blood_type, a.quantity_units, a.status, a.created_at,
+		SELECT a.id, a.blood_type, a.quantity_units, CASE WHEN a.status='active' AND a.expires_at<=NOW() THEN 'expired' ELSE a.status END,a.created_at,
 		       COALESCE(hv.hospital_name, u.first_name||' '||u.last_name) AS hospital_name
 		FROM alerts a
 		JOIN users u ON u.id = a.hospital_id

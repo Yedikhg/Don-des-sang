@@ -25,6 +25,7 @@ type Alert struct {
 	BloodType        BloodType   `json:"blood_type"`
 	QuantityUnits    int         `json:"quantity_units"`
 	VideoURL         string      `json:"video_url,omitempty"`
+	Message          string      `json:"message,omitempty"`
 	Status           AlertStatus `json:"status"`
 	Latitude         float64     `json:"latitude"`
 	Longitude        float64     `json:"longitude"`
@@ -55,6 +56,7 @@ type NearbyAlert struct {
 	BloodType     BloodType   `json:"blood_type"`
 	QuantityUnits int         `json:"quantity_units"`
 	VideoURL      string      `json:"video_url"`
+	Message       string      `json:"message,omitempty"`
 	Status        AlertStatus `json:"status"`
 	Latitude      float64     `json:"latitude"`
 	Longitude     float64     `json:"longitude"`

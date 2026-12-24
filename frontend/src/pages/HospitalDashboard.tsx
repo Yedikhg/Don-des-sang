@@ -5,7 +5,7 @@ import LanguageSwitcher from '../components/LanguageSwitcher'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useApp } from '../context/useApp'
-import { hospital as hospitalApi, ApiError } from '../services/api'
+import { hospital as hospitalApi, ApiError, type HospitalVerification } from '../services/api'
 import {
   Zap,
   Users,
@@ -67,11 +67,11 @@ type AlertStatusResponseRow = {
   donor_id: string
   donor_name: string
   blood_type: string
-  status: 'en_route' | 'completed'
-  latitude: number
-  longitude: number
-  distance_km: number
-  eta_minutes: number
+  status: 'accepted' | 'en_route' | 'completed' | 'declined'
+  latitude: number | null
+  longitude: number | null
+  distance_km: number | null
+  eta_minutes: number | null
 }
 
 const hospitalIcon = L.divIcon({
@@ -155,10 +155,18 @@ export default function HospitalDashboard() {
   const [alertForm, setAlertForm] = useState({ bloodType: 'O-' as BloodType, quantity: '1', expiresIn: '2', message: '' })
   const [videoFile, setVideoFile] = useState<File | null>(null)
   const [launching, setLaunching] = useState(false)
+  const [verification, setVerification] = useState<HospitalVerification | null>(null)
+  const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null)
+  const [changingAlert, setChangingAlert] = useState(false)
+  const canLaunch = verification?.can_create_alert === true
+  const [reviewUploading,setReviewUploading]=useState(false)
+  const verificationLabel = verification ? ({pending: verification.demo_mode && canLaunch ? 'Compte démo — en attente' : 'En attente de vérification', approved: 'Établissement approuvé', rejected: 'Demande rejetée', revoked: 'Accès révoqué'}[verification.verification_status] ?? 'Statut indisponible') : 'Statut indisponible'
   const [stats, setStats] = useState<HospitalStats | null>(null)
   const [alerts, setAlerts] = useState<HospitalAlert[]>([])
   const [activeAlert, setActiveAlert] = useState<HospitalAlert | null>(null)
   const [responses, setResponses] = useState<AlertStatusResponseRow[]>([])
+  const seenParticipations = useRef(new Set<string>())
+  const [unreadParticipations,setUnreadParticipations]=useState(0)
   const [manualDonorId, setManualDonorId] = useState('')
   const [scannerStatus, setScannerStatus] = useState<string>(() => t('hospital_dashboard.qr_modal.initializing'))
   const [scannerReady, setScannerReady] = useState(false)
@@ -178,7 +186,7 @@ export default function HospitalDashboard() {
   const donorsWithValidCoords = useMemo(
     () =>
       responses.filter(
-        (d) => Number.isFinite(Number(d.latitude)) && Number.isFinite(Number(d.longitude)),
+        (d) => (d.status === 'accepted' || d.status === 'en_route') && d.latitude !== null && d.longitude !== null && Number.isFinite(d.latitude) && Math.abs(d.latitude) <= 90 && Number.isFinite(d.longitude) && Math.abs(d.longitude) <= 180 && !(d.latitude === 0 && d.longitude === 0),
       ),
     [responses],
   )
@@ -195,10 +203,12 @@ export default function HospitalDashboard() {
   const refresh = useCallback(async () => {
     if (!token) return
     try {
-      const [s, a] = await Promise.all([
+      const [s, a, v] = await Promise.all([
         hospitalApi.stats(),
         hospitalApi.getAlerts(),
+        hospitalApi.verification().catch(() => null),
       ])
+      setVerification(v?.data ?? null)
       setStats(s.data as HospitalStats)
       const list = (a.data ?? []) as HospitalAlert[]
       setAlerts(list)
@@ -224,11 +234,14 @@ export default function HospitalDashboard() {
         })
       )
 
+      let newParticipations=0
+      for(const entry of statuses) for(const response of entry.responses) {const key=`${entry.alert.id}:${response.donor_id}`; if(!seenParticipations.current.has(key)){seenParticipations.current.add(key); if(response.status==='en_route'||response.status==='accepted') newParticipations++}}
+      if(newParticipations) setUnreadParticipations(previous=>previous+newParticipations)
       const withResponses = statuses
         .filter(x => x.responses.length > 0)
         .sort((a, b) => b.responses.length - a.responses.length)
 
-      const picked = withResponses[0] ?? statuses[0]
+      const picked = statuses.find(x => x.alert.id === selectedAlertId) ?? withResponses[0] ?? statuses[0]
       setActiveAlert(picked.alert)
       setResponses(picked.responses)
     } catch (err) {
@@ -242,7 +255,7 @@ export default function HospitalDashboard() {
         return
       }
     }
-  }, [token, logout, navigate])
+  }, [token, logout, navigate, selectedAlertId])
 
   useEffect(() => {
     // Extra safety (route is already protected in App.tsx)
@@ -265,6 +278,10 @@ export default function HospitalDashboard() {
   }, [token, refresh])
 
   const handleLaunchAlert = async () => {
+    if (!canLaunch) {
+      toast.error("Votre établissement ne peut pas lancer d’alerte actuellement.")
+      return
+    }
     if (!alertForm.bloodType || !alertForm.quantity || !alertForm.expiresIn) {
       toast.error("Veuillez remplir tous les champs obligatoires.")
       return
@@ -283,16 +300,39 @@ export default function HospitalDashboard() {
         blood_type: alertForm.bloodType,
         quantity_units: quantity,
         expires_in_hours: expiresIn,
+        message:alertForm.message.trim(),
         video: videoFile,
       })
       setShowAlertModal(false)
       toast.success(t('hospital_dashboard.alert_launched', { bloodType: alertForm.bloodType }))
       setVideoFile(null)
+      setAlertForm(prev=>({...prev,message:''}))
       await refresh()
     } catch (err: unknown) {
       toast.error((err as Error).message ?? "Erreur lors du lancement de l'alerte")
     } finally {
       setLaunching(false)
+    }
+  }
+
+  const confirmedCount = responses.filter(response => response.status === 'completed').length
+  const completeAllowed = activeAlert !== null && confirmedCount >= activeAlert.quantity_units
+
+  const handleAlertDecision = async (decision: 'complete' | 'cancel') => {
+    if (!activeAlert || changingAlert || (decision === 'complete' && !completeAllowed)) return
+    const text = decision === 'complete' ? 'Terminer cette alerte de démonstration ?' : 'Annuler cette alerte de démonstration et mettre fin aux participations en cours ?'
+    if (!window.confirm(text)) return
+    setChangingAlert(true)
+    try {
+      if (decision === 'complete') await hospitalApi.completeAlert(activeAlert.id)
+      else await hospitalApi.cancelAlert(activeAlert.id, '')
+      toast.success(decision === 'complete' ? 'Alerte terminée' : 'Alerte annulée')
+      setSelectedAlertId(null)
+      await refresh()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Action indisponible')
+    } finally {
+      setChangingAlert(false)
     }
   }
 
@@ -579,20 +619,22 @@ export default function HospitalDashboard() {
               </div>
               <span className="hidden sm:inline-flex items-center gap-2 px-3 py-1 bg-emerald-50 text-emerald-700 text-xs font-semibold rounded-md border border-emerald-200 shrink-0">
                 <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full" />
-                {t('hospital_dashboard.demo_account', { defaultValue: 'Compte démo' })}
+                {verificationLabel}
               </span>
             </div>
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
               <LanguageSwitcher className="text-gray-600 hover:text-gray-900 bg-gray-100 hover:bg-gray-200 rounded-lg shrink-0" />
               <button 
-                onClick={() => toast.info(t('hospital_dashboard.no_notifications'))}
+                onClick={() => {if(unreadParticipations>0){toast.info(`${unreadParticipations} nouvelle(s) participation(s) enregistrée(s)`);setUnreadParticipations(0);setCurrentView('in_progress')}else if(activeAlert){setCurrentView('in_progress')}else toast.info(t('hospital_dashboard.no_notifications'))}}
                 className="relative p-2 sm:p-2.5 hover:bg-gray-100 active:bg-gray-200 rounded-lg transition-all duration-200 hover:scale-105 shrink-0"
               >
                 <Bell className="w-5 h-5 text-gray-600 hover:text-gray-900 transition-colors" />
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full ring-2 ring-white animate-pulse" />
+                {unreadParticipations>0 && <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full ring-2 ring-white animate-pulse" />}
               </button>
               <button
-                onClick={() => setShowAlertModal(true)}
+                onClick={() => canLaunch ? setShowAlertModal(true) : toast.error('Vérification de l’établissement requise.')}
+                disabled={!canLaunch}
+                title={canLaunch ? undefined : verificationLabel}
                 className="flex items-center gap-2 px-3 sm:px-4 py-2 sm:py-2.5 bg-red-600 hover:bg-red-700 active:bg-red-800 text-white text-sm font-semibold rounded-lg transition-all duration-200 shadow-sm hover:shadow-md hover:scale-105 shrink-0"
               >
                 <Zap className="w-4 h-4" />
@@ -604,6 +646,13 @@ export default function HospitalDashboard() {
 
         {/* Content */}
         <main className="flex-1 overflow-y-auto p-6">
+          {verification && verification.verification_status !== 'approved' && <div className="mb-4 rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-700">
+            <label className="inline-flex items-center gap-2 cursor-pointer rounded-lg border border-gray-200 px-3 py-2 font-semibold">{reviewUploading ? 'Envoi du document…' : 'Soumettre un justificatif fictif pour vérification' }
+              <input type="file" accept=".pdf,.jpg,.jpeg,.png" className="hidden" disabled={reviewUploading} onChange={async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;setReviewUploading(true);try{await hospitalApi.resubmitVerification(file);toast.success('Justificatif soumis pour examen');await refresh()}catch(error){toast.error(error instanceof Error ? error.message : 'Envoi impossible')}finally{setReviewUploading(false)}}}/>
+            </label>
+          </div>}
+          {verification?.review_reason && <p className="mb-4 rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-700">Motif de la décision : {verification.review_reason}</p>}
+          {verification && !canLaunch && !verification.review_reason && <p className="mb-4 rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-700">{verificationLabel} — création d’alertes indisponible.</p>}
           {currentView === 'dashboard' && (
             <>
               {/* KPI cards */}
@@ -682,13 +731,29 @@ export default function HospitalDashboard() {
                         </div>
                       </div>
 
-                      <button
-                        onClick={() => setShowQRModal(true)}
-                        className="flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700 transition-colors"
-                      >
-                        <QrCode className="w-4 h-4" />
-                        {t('hospital_dashboard.scan_arrival')}
-                      </button>
+                      {alerts.filter(alert => alert.status === 'active').length > 1 && (
+                        <label className="block text-sm text-gray-700 mb-3">Choisir une alerte active
+                          <select aria-label="Choisir une alerte active" value={activeAlert.id} onChange={event => setSelectedAlertId(event.target.value)} className="block mt-1 w-full px-3 py-2 rounded-lg border border-gray-200 bg-white text-sm">
+                            {alerts.filter(alert => alert.status === 'active').map(alert => <option key={alert.id} value={alert.id}>{alert.blood_type} · {alert.quantity_units} unités · #{alert.id.slice(0,6)}</option>)}
+                          </select>
+                        </label>
+                      )}
+                      <p className="text-sm text-gray-700 mb-3">{confirmedCount} / {activeAlert.quantity_units} unités confirmées (démo)</p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          onClick={() => setShowQRModal(true)}
+                          className="flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700 transition-colors"
+                        >
+                          <QrCode className="w-4 h-4" />
+                          {t('hospital_dashboard.scan_arrival')}
+                        </button>
+                        <button type="button" onClick={() => void handleAlertDecision('complete')} disabled={changingAlert || !completeAllowed} className="flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700 transition-colors disabled:opacity-50">
+                          Terminer l’alerte
+                        </button>
+                        <button type="button" onClick={() => void handleAlertDecision('cancel')} disabled={changingAlert} className="px-4 py-2 bg-white border border-red-200 rounded-lg text-sm font-medium text-red-700 disabled:opacity-50">
+                          Annuler l’alerte
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -824,7 +889,7 @@ export default function HospitalDashboard() {
                                     {donor.blood_type}
                                   </span>
                                   <span className="text-xs text-gray-500">
-                                    {donor.distance_km?.toFixed(1) ?? '0.0'} km
+                                    {donor.distance_km === null ? '—' : donor.distance_km.toFixed(1) + ' km'}
                                   </span>
                                 </div>
                               </div>
@@ -833,7 +898,7 @@ export default function HospitalDashboard() {
                                   ? 'bg-emerald-50 text-emerald-700'
                                   : 'bg-blue-50 text-blue-700'
                               }`}>
-                                {donor.status === 'completed' ? t('hospital_dashboard.arrived') : t('hospital_dashboard.eta', { minutes: donor.eta_minutes })}
+                                {donor.status === 'completed' ? t('hospital_dashboard.arrived') : donor.status === 'declined' ? 'Participation retirée' : donor.eta_minutes == null ? 'Position indisponible' : t('hospital_dashboard.eta', { minutes: donor.eta_minutes })}
                               </span>
                             </div>
                           </div>
@@ -848,7 +913,7 @@ export default function HospitalDashboard() {
                       <p className="text-xs text-gray-500 mt-1">{t('hospital_dashboard.auto_update')}</p>
                     </div>
                     <div className="h-[520px] relative bg-slate-50 flex items-center justify-center">
-                      {responses.length === 0 ? (
+                      {donorsWithValidCoords.length === 0 ? (
                         <div className="text-center p-6 max-w-sm">
                           <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4">
                             <MapPin className="w-8 h-8 text-blue-500" />
@@ -921,8 +986,8 @@ export default function HospitalDashboard() {
                                   <div className="text-sm">
                                     <p className="font-semibold">{donor.donor_name}</p>
                                     <p>{t('hospital_dashboard.group')}: {donor.blood_type}</p>
-                                    <p>{t('hospital_dashboard.distance')}: {donor.distance_km?.toFixed(1) ?? '0.0'} {t('hospital_dashboard.km')}</p>
-                                    <p>{t('hospital_dashboard.status')}: {donor.status === 'completed' ? t('hospital_dashboard.arrived') : t('hospital_dashboard.eta', { minutes: donor.eta_minutes })}</p>
+                                    <p>{t('hospital_dashboard.distance')}: {donor.distance_km === null ? '—' : donor.distance_km.toFixed(1) + ' ' + t('hospital_dashboard.km')}</p>
+                                    <p>{t('hospital_dashboard.status')}: {donor.status === 'completed' ? t('hospital_dashboard.arrived') : donor.status === 'declined' ? 'Participation retirée' : donor.eta_minutes == null ? 'Position indisponible' : t('hospital_dashboard.eta', { minutes: donor.eta_minutes })}</p>
                                   </div>
                                 </Popup>
                               </CircleMarker>
@@ -993,7 +1058,7 @@ export default function HospitalDashboard() {
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 text-amber-700 text-xs font-semibold rounded">
                                   <Clock className="w-3 h-3" />
-                                  {t('hospital_dashboard.active')}
+                                  {alert.status === 'expired' ? 'Expirée' : alert.status === 'cancelled' ? 'Annulée' : t('hospital_dashboard.active')}
                                 </span>
                               )}
                             </td>
@@ -1237,9 +1302,10 @@ export default function HospitalDashboard() {
                   <label className="block text-xs sm:text-sm font-semibold text-slate-700 mb-1 sm:mb-1.5">{t('hospital_dashboard.alert_modal.message_label')}</label>
                   <textarea
                     rows={2}
+                    maxLength={500}
                     value={alertForm.message}
                     onChange={(e) => setAlertForm({ ...alertForm, message: e.target.value })}
-                    placeholder={t('hospital_dashboard.alert_modal.message_placeholder')}
+                    placeholder={'Consignes pratiques uniquement, sans information personnelle ni médicale.'}
                     className="w-full px-3 sm:px-4 py-2 sm:py-3 rounded-lg sm:rounded-xl border border-slate-200 text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500 resize-none text-sm sm:text-base"
                   />
                 </div>
@@ -1277,7 +1343,7 @@ export default function HospitalDashboard() {
 
                 <button
                   onClick={handleLaunchAlert}
-                  disabled={launching}
+                  disabled={launching || !canLaunch}
                   className="w-full py-3 sm:py-4 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-bold sm:font-black text-sm sm:text-lg rounded-xl sm:rounded-2xl transition-colors flex items-center justify-center gap-2 min-h-[48px] sm:min-h-[56px]"
                 >
                   {launching ? (
@@ -1340,7 +1406,7 @@ export default function HospitalDashboard() {
               {/* Simulate scan buttons */}
               <div className="p-4 space-y-2">
                 <p className="text-slate-400 text-xs text-center mb-3">{t('hospital_dashboard.qr_modal.manual_validation')}</p>
-                {responses.filter(d => d.status !== 'completed').map((d) => (
+                {responses.filter(d => d.status === 'en_route' || d.status === 'accepted').map((d) => (
                   <button
                     key={d.donor_id}
                     onClick={() => handleVerifyDonor(d.donor_id)}

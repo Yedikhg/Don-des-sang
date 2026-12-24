@@ -36,6 +36,21 @@ CREATE TABLE IF NOT EXISTS hospital_verifications (
     created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     UNIQUE(user_id)
 );
+ALTER TABLE hospital_verifications ADD COLUMN IF NOT EXISTS verification_status VARCHAR(20) NOT NULL DEFAULT 'pending';
+ALTER TABLE hospital_verifications ADD COLUMN IF NOT EXISTS review_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE hospital_verifications ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
+UPDATE hospital_verifications SET verification_status='approved', reviewed_at=verified_at WHERE is_verified AND verification_status='pending';
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='hospital_verifications_review_status' AND conrelid='hospital_verifications'::regclass) THEN
+  ALTER TABLE hospital_verifications ADD CONSTRAINT hospital_verifications_review_status CHECK(verification_status IN ('pending','approved','rejected','revoked') AND is_verified=(verification_status='approved'));
+ END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS hospital_review_events (
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(), verification_id UUID NOT NULL REFERENCES hospital_verifications(id) ON DELETE CASCADE,
+ admin_id UUID NOT NULL REFERENCES users(id), decision VARCHAR(20) NOT NULL CHECK(decision IN ('approved','rejected','revoked')),
+ reason TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_hospital_review_events ON hospital_review_events(verification_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_hv_user   ON hospital_verifications(user_id);
 CREATE INDEX IF NOT EXISTS idx_hv_status ON hospital_verifications(is_verified);
 
@@ -55,6 +70,9 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_hospital ON alerts(hospital_id);
 ALTER TABLE alerts ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + interval '2 hours');
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS message TEXT NOT NULL DEFAULT '';
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS cancellation_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_alerts_expiry ON alerts(expires_at) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS idx_alerts_status   ON alerts(status);
 CREATE INDEX IF NOT EXISTS idx_alerts_blood    ON alerts(blood_type);

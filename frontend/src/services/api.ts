@@ -140,6 +140,7 @@ export interface DonorAlert {
   distance_km: number
   emergency_level: string
   video_url?: string
+  message?: string
   created_at: string
 }
 
@@ -156,6 +157,7 @@ export interface DonorAlertDetail {
   contact_phone: string
   created_at: string
   expires_at: string
+  message?: string
   video_url?: string
 }
 
@@ -202,6 +204,7 @@ export function normalizeDonorAlertDetail(raw: unknown): DonorAlertDetail {
     contact_phone: phone,
     created_at: created || new Date().toISOString(),
     expires_at: expiresAt,
+    ...(typeof r.message==='string' && r.message ? {message:r.message} : {}),
     ...(video ? { video_url: video } : {}),
   }
 }
@@ -236,7 +239,18 @@ export interface DonorHistoryItem {
   completed_at?: string
 }
 
+export interface ActiveDonorResponse {
+  alert_id: string
+  response_id: string
+  confirmation_code: string
+  status: string
+  expires_at: string
+  hospital_name: string
+}
+
 export const donor = {
+  activeResponse: () => req<{data: ActiveDonorResponse | null}>(`${API}/donors/active-response`),
+
   setStatus: (status: 'available' | 'unavailable' | 'busy') =>
     req<{ message: string }>(`${API}/donors/status`, {
       method: 'PATCH', body: JSON.stringify({ status }),
@@ -269,12 +283,61 @@ export const donor = {
 }
 
 // ── Hospital ──────────────────────────────────────────────────────────────────
+export type VerificationStatus = 'pending' | 'approved' | 'rejected' | 'revoked'
+export type ReviewDecision = Exclude<VerificationStatus, 'pending'>
+export interface HospitalVerification {
+  id: string
+  user_id: string
+  hospital_name: string
+  license_url: string
+  created_at: string
+  is_verified: boolean
+  verification_status: VerificationStatus
+  review_reason?: string | null
+  verified_at?: string | null
+  demo_mode?: boolean
+  can_create_alert?: boolean
+}
+
+export interface AdminHospital extends HospitalVerification {
+  email: string
+  first_name: string
+  last_name: string
+  phone: string
+}
+
+export interface AdminStats {
+  total_donors: number
+  available_donors: number
+  verified_hospitals: number
+  total_alerts: number
+  completed_alerts: number
+  total_donations: number
+  total_notified: number
+  total_arrived: number
+}
+export interface AdminAlert {
+  id: string
+  blood_type: string
+  quantity_units: number
+  status: string
+  created_at: string
+  hospital_name: string
+}
+
 export const hospital = {
-  createAlert: (payload: { blood_type: string; quantity_units: number; expires_in_hours: number; video?: File | null }) => {
+  verification: () => req<{ data: HospitalVerification }>(`${API}/hospitals/verification`),
+  resubmitVerification: (license: File) => {const fd = new FormData(); fd.append('license',license); return req<{message:string}>(`${API}/hospitals/verification/resubmit`,{method:'POST',body:fd}) },
+
+  cancelAlert: (id: string, reason: string) =>
+    req<{ message: string }>(`${API}/hospitals/alerts/${encodeURIComponent(id)}/cancel`, { method: 'PATCH', body: JSON.stringify({ reason }) }),
+
+  createAlert: (payload: { blood_type: string; quantity_units: number; expires_in_hours: number; message?: string; video?: File | null }) => {
     const fd = new FormData()
     fd.append('blood_type', payload.blood_type)
     fd.append('quantity_units', String(payload.quantity_units))
     fd.append('expires_in_hours', String(payload.expires_in_hours))
+    if(payload.message) fd.append('message',payload.message)
     if (payload.video) fd.append('video', payload.video)
     return req<{ data: unknown }>(`${API}/hospitals/alerts`, {
       method: 'POST', body: fd,
@@ -299,6 +362,48 @@ export const hospital = {
 
   stats: () =>
     req<{ data: unknown }>(`${API}/hospitals/stats`),
+}
+
+// ── Administration ─────────────────────────────────────────────────────────
+// Resolve server-owned files strictly against the configured API. Never pass
+// bearer tokens to arbitrary URLs, redirects, or content serving HTML.
+async function downloadLicense(path: string): Promise<Blob> {
+  const api = new URL(API, typeof window === 'undefined' ? 'http://localhost' : window.location.origin)
+  const url = new URL(path, api.origin)
+  const prefix = api.pathname.replace(/\/$/, '') + '/files/licenses/'
+  const name = url.pathname.slice(prefix.length)
+  if (url.origin !== api.origin || !['https:', 'http:'].includes(url.protocol) ||
+      url.username || url.password || url.search || url.hash ||
+      !url.pathname.startsWith(prefix) || !/^[A-Za-z0-9._-]+$/.test(name) ||
+      name === '.' || name === '..') {
+    throw new Error('URL de licence non autorisée')
+  }
+  const token = getSessionToken()
+  if (!token) throw new ApiError(401, 'Session requise')
+  const response = await fetch(url.toString(), {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+    redirect: 'error',
+  })
+  if (!response.ok) throw new ApiError(response.status, 'Impossible de télécharger la licence')
+  const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
+  if (!type || !['application/pdf', 'image/jpeg', 'image/png'].includes(type)) {
+    throw new Error('Format de document non autorisé')
+  }
+  return response.blob()
+}
+
+export const admin = {
+  hospitals: () => req<{ data: AdminHospital[] }>(`${API}/admin/hospitals`),
+  stats: () => req<{ data: AdminStats }>(`${API}/admin/stats`),
+  alerts: () => req<{ data: AdminAlert[] }>(`${API}/admin/alerts`),
+  reviewHospital: async (id: string, decision: ReviewDecision, reason: string) => {
+    if (decision !== 'approved' && !reason.trim()) throw new Error('Motif obligatoire')
+    return req<{ message: string }>(`${API}/admin/hospitals/${encodeURIComponent(id)}/review`, {
+      method: 'PATCH', body: JSON.stringify({decision, reason: reason.trim()}),
+    })
+  },
+  downloadLicense,
 }
 
 // ── AI Service ────────────────────────────────────────────────────────────────

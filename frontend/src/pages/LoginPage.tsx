@@ -34,6 +34,7 @@ export default function LoginPage() {
       const role = res.data.user.role
       if (role === 'donor') navigate('/donor/dashboard')
       else if (role === 'hospital') navigate('/hospital/dashboard')
+      else if (role === 'admin') navigate('/admin/dashboard')
       else navigate('/')
     } catch (err: unknown) {
       toast.error((err as Error).message ?? t('login.invalid_credentials'))
