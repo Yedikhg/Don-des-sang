@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Menu, X, Droplets, LogOut, User, Globe } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { useApp } from '../context/AppContext'
+import { useApp } from '../context/useApp'
 import { useTranslation } from 'react-i18next'
 
 export default function Navbar() {

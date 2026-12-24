@@ -1,10 +1,13 @@
 package handlers
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"urgence-sang/internal/auth"
 	"urgence-sang/internal/config"
@@ -35,29 +38,30 @@ func NewHospitalHandler() *HospitalHandler {
 func (h *HospitalHandler) CreateAlert(c *fiber.Ctx) error {
 	hospitalID := auth.GetUserID(c)
 
-	// TEMPORAIRE: Désactivation de la vérification hôpital pour les tests
-	// TODO: Réactiver quand la partie admin sera codée
-	/*
-	var isVerified bool
-	err := database.DB.QueryRow(
-		"SELECT is_verified FROM hospital_verifications WHERE user_id = $1", hospitalID,
-	).Scan(&isVerified)
-	if errors.Is(err, sql.ErrNoRows) || !isVerified {
-		return utils.ErrorResponse(c, fiber.StatusForbidden, "Hospital not verified. Please wait for admin approval.")
+	if !config.App.DemoMode {
+		var verified bool
+		err := database.DB.QueryRow("SELECT is_verified FROM hospital_verifications WHERE user_id=$1", hospitalID).Scan(&verified)
+		if errors.Is(err, sql.ErrNoRows) {
+			return utils.ErrorResponse(c, fiber.StatusForbidden, "Hospital not verified. Please wait for admin approval.")
+		}
+		if err != nil {
+			return utils.ErrorResponse(c, 500, "Unable to verify hospital")
+		}
+		if !verified {
+			return utils.ErrorResponse(c, 403, "Hospital not verified. Please wait for admin approval.")
+		}
 	}
-	*/
 
 	var lat, lng float64
 	_ = database.DB.QueryRow("SELECT latitude, longitude FROM users WHERE id = $1", hospitalID).Scan(&lat, &lng)
 
 	bloodType := models.BloodType(c.FormValue("blood_type"))
-	if bloodType == "" {
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, "blood_type is required")
+	if len(models.GetCompatibleDonorTypes(bloodType)) == 0 {
+		return utils.ErrorResponse(c, 400, "Invalid blood_type")
 	}
-	quantityUnits := 1
-	fmt.Sscanf(c.FormValue("quantity_units", "1"), "%d", &quantityUnits)
-	if quantityUnits < 1 {
-		quantityUnits = 1
+	quantityUnits, parseErr := strconv.Atoi(c.FormValue("quantity_units", "1"))
+	if parseErr != nil || quantityUnits < 1 || quantityUnits > 100 {
+		return utils.ErrorResponse(c, 400, "quantity_units must be between 1 and 100")
 	}
 
 	videoURL := ""
@@ -71,18 +75,18 @@ func (h *HospitalHandler) CreateAlert(c *fiber.Ctx) error {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, err.Error())
 	}
 
-	expiresInHours := 2
-	fmt.Sscanf(c.FormValue("expires_in_hours", "2"), "%d", &expiresInHours)
-	if expiresInHours < 1 {
-		expiresInHours = 2
+	expiresInHours, parseErr := strconv.Atoi(c.FormValue("expires_in_hours", "2"))
+	if parseErr != nil || expiresInHours < 1 || expiresInHours > 24 {
+		return utils.ErrorResponse(c, 400, "expires_in_hours must be between 1 and 24")
 	}
 
 	alertID := uuid.New().String()
-	_, err = database.DB.Exec(`
+	var expiresAt, createdAt time.Time
+	err = database.DB.QueryRow(`
 		INSERT INTO alerts (id, hospital_id, blood_type, quantity_units, video_url, status, latitude, longitude, expires_at)
-		VALUES ($1,$2,$3,$4,$5,'active',$6,$7, NOW() + $8 * interval '1 hour')`,
+		VALUES ($1,$2,$3,$4,$5,'active',$6,$7, NOW() + $8 * interval '1 hour') RETURNING expires_at,created_at`,
 		alertID, hospitalID, string(bloodType), quantityUnits, videoURL, lat, lng, expiresInHours,
-	)
+	).Scan(&expiresAt, &createdAt)
 	if err != nil {
 		return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Error creating alert: "+err.Error())
 	}
@@ -105,8 +109,8 @@ func (h *HospitalHandler) CreateAlert(c *fiber.Ctx) error {
 				History: d.DonationCount, BloodType: string(d.BloodType),
 			})
 		}
-		rankedIDs, _ := h.ai.RankDonors(aiReq)
-		aiUsed = config.App.AIServiceURL != ""
+		rankedIDs, rankErr := h.ai.RankDonors(aiReq)
+		aiUsed = rankErr == nil
 
 		limit := 50
 		if len(rankedIDs) < limit {
@@ -117,14 +121,16 @@ func (h *HospitalHandler) CreateAlert(c *fiber.Ctx) error {
 			donorMap[d.ID] = d
 		}
 		for _, id := range rankedIDs[:limit] {
-			if donor, ok := donorMap[id]; ok && donor.FCMToken != "" {
-				notifiedCount++
-				go h.firebase.SendToToken(
+			if donor, ok := donorMap[id]; ok && !config.App.DemoMode && config.App.FirebaseKey != "" && donor.FCMToken != "" {
+				// Legacy FCM is not active in the public demo; count provider acceptance only.
+				if err := h.firebase.SendToToken(
 					donor.FCMToken,
 					"🩸 Urgence — Don de Sang",
 					fmt.Sprintf("Groupe %s requis. Vous êtes à proximité.", bloodType),
 					map[string]string{"alert_id": alertID, "type": "blood_alert"},
-				)
+				); err == nil {
+					notifiedCount++
+				}
 			}
 		}
 	}
@@ -142,7 +148,7 @@ func (h *HospitalHandler) CreateAlert(c *fiber.Ctx) error {
 		ID: alertID, HospitalID: hospitalID,
 		BloodType: bloodType, QuantityUnits: quantityUnits,
 		VideoURL: videoURL, Status: models.AlertStatusActive,
-		Latitude: lat, Longitude: lng, MatchedDonors: matchedCount,
+		Latitude: lat, Longitude: lng, MatchedDonors: matchedCount, ExpiresAt: expiresAt, CreatedAt: createdAt,
 	}
 	return utils.CreatedResponse(c, alert)
 }
@@ -234,7 +240,7 @@ func (h *HospitalHandler) MyAlerts(c *fiber.Ctx) error {
 	}
 	rows, err := database.DB.Query(fmt.Sprintf(`
 		SELECT id, blood_type, quantity_units, video_url, status,
-		       latitude, longitude, created_at, completed_at
+		       latitude, longitude, created_at, completed_at, expires_at
 		FROM alerts WHERE hospital_id = '%s'
 		ORDER BY created_at DESC LIMIT 20`, hospitalID))
 	if err != nil {
@@ -248,18 +254,18 @@ func (h *HospitalHandler) MyAlerts(c *fiber.Ctx) error {
 		var videoURL sql.NullString
 		var completedAt sql.NullTime
 		err := rows.Scan(&a.ID, &a.BloodType, &a.QuantityUnits, &videoURL,
-			&a.Status, &a.Latitude, &a.Longitude, &a.CreatedAt, &completedAt)
+			&a.Status, &a.Latitude, &a.Longitude, &a.CreatedAt, &completedAt, &a.ExpiresAt)
 		if err != nil {
 			return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Error scanning alert: "+err.Error())
 		}
-		
+
 		if videoURL.Valid {
 			a.VideoURL = videoURL.String
 		}
 		if completedAt.Valid {
 			a.CompletedAt = &completedAt.Time
 		}
-		
+
 		a.HospitalID = hospitalID
 		alerts = append(alerts, a)
 	}
@@ -281,11 +287,11 @@ func (h *HospitalHandler) AlertStatus(c *fiber.Ctx) error {
 	var videoURL sql.NullString
 	err := database.DB.QueryRow(fmt.Sprintf(`
 		SELECT id, hospital_id, blood_type, quantity_units, video_url,
-		       status, latitude, longitude, created_at
+		       status, latitude, longitude, created_at, expires_at
 		FROM alerts WHERE id = '%s' AND hospital_id = '%s'`,
 		alertID, hospitalID,
 	)).Scan(&alert.ID, &alert.HospitalID, &alert.BloodType, &alert.QuantityUnits,
-		&videoURL, &alert.Status, &alert.Latitude, &alert.Longitude, &alert.CreatedAt)
+		&videoURL, &alert.Status, &alert.Latitude, &alert.Longitude, &alert.CreatedAt, &alert.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return utils.ErrorResponse(c, fiber.StatusNotFound, "Alert not found")
 	}
@@ -303,14 +309,14 @@ func (h *HospitalHandler) AlertStatus(c *fiber.Ctx) error {
 	)).Scan(&alert.RespondingDonors)
 
 	type ResponseRow struct {
-		DonorID      string                     `json:"donor_id"`
-		DonorName    string                     `json:"donor_name"`
-		BloodType    models.BloodType           `json:"blood_type"`
-		Status       models.DonorResponseStatus `json:"status"`
-		Latitude     float64                    `json:"latitude"`
-		Longitude    float64                    `json:"longitude"`
-		DistanceKm   float64                    `json:"distance_km"`
-		ETAMinutes   int                        `json:"eta_minutes"`
+		DonorID    string                     `json:"donor_id"`
+		DonorName  string                     `json:"donor_name"`
+		BloodType  models.BloodType           `json:"blood_type"`
+		Status     models.DonorResponseStatus `json:"status"`
+		Latitude   float64                    `json:"latitude"`
+		Longitude  float64                    `json:"longitude"`
+		DistanceKm float64                    `json:"distance_km"`
+		ETAMinutes int                        `json:"eta_minutes"`
 	}
 	var responses []ResponseRow
 	rows, _ := database.DB.Query(fmt.Sprintf(`
@@ -418,78 +424,84 @@ func (h *HospitalHandler) VerifyDonor(c *fiber.Ctx) error {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid alert_id")
 	}
 
-	// Ensure the alert belongs to the authenticated hospital.
-	var ownedAlert string
-	err := database.DB.QueryRow(fmt.Sprintf(
-		"SELECT id FROM alerts WHERE id = '%s' AND hospital_id = '%s'",
-		req.AlertID, hospitalID,
-	)).Scan(&ownedAlert)
+	ctx, cancel := context.WithTimeout(c.UserContext(), 5*time.Second)
+	defer cancel()
+	tx, err := database.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return utils.ErrorResponse(c, 503, "Database temporarily unavailable")
+	}
+	defer tx.Rollback()
+	var alertStatus models.AlertStatus
+	var unexpired bool
+	var recipient models.BloodType
+	err = tx.QueryRowContext(ctx, `SELECT status,expires_at>NOW(),blood_type FROM alerts WHERE id=$1 AND hospital_id=$2 FOR UPDATE`, req.AlertID, hospitalID).Scan(&alertStatus, &unexpired, &recipient)
 	if errors.Is(err, sql.ErrNoRows) {
-		return utils.ErrorResponse(c, fiber.StatusForbidden, "This alert does not belong to your hospital")
+		return utils.ErrorResponse(c, 403, "This alert does not belong to your hospital")
 	}
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Error checking alert ownership: "+err.Error())
+		return utils.ErrorResponse(c, 500, "Error checking alert ownership")
 	}
-
+	if alertStatus != models.AlertStatusActive || !unexpired {
+		return utils.ErrorResponse(c, 400, "Alert is no longer active")
+	}
 	donorID := req.DonorID
 	if donorID == "" && req.ConfirmationCode != "" {
-		code := strings.TrimSpace(req.ConfirmationCode)
+		code := strings.ToLower(strings.TrimSpace(req.ConfirmationCode))
 		if len(code) < 6 || len(code) > 32 {
-			return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid confirmation_code")
+			return utils.ErrorResponse(c, 400, "Invalid confirmation_code")
 		}
-		code = strings.ToLower(code)
-		err = database.DB.QueryRow(`
-			SELECT donor_id
-			FROM alert_responses
-			WHERE alert_id = $1
-			  AND LEFT(REPLACE(id::text, '-', ''), $2) = $3
-			ORDER BY updated_at DESC
-			LIMIT 1`,
-			req.AlertID, len(code), code,
-		).Scan(&donorID)
+		err = tx.QueryRowContext(ctx, `SELECT donor_id FROM alert_responses WHERE alert_id=$1 AND LEFT(REPLACE(id::text,'-',''),$2)=$3 ORDER BY updated_at DESC LIMIT 1`, req.AlertID, len(code), code).Scan(&donorID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return utils.ErrorResponse(c, fiber.StatusNotFound, "Invalid confirmation code for this alert")
+			return utils.ErrorResponse(c, 404, "Invalid confirmation code for this alert")
 		}
 		if err != nil {
-			return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Error resolving confirmation code: "+err.Error())
+			return utils.ErrorResponse(c, 500, "Error resolving confirmation code")
 		}
 	}
-
 	if _, err := uuid.Parse(donorID); err != nil {
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid donor_id")
+		return utils.ErrorResponse(c, 400, "Invalid donor_id")
 	}
-
-	// Accept both accepted and en_route statuses to avoid state mismatch.
-	result, err := database.DB.Exec(fmt.Sprintf(`
-		UPDATE alert_responses SET status='completed', updated_at=NOW()
-		WHERE donor_id='%s' AND alert_id='%s' AND status IN ('accepted','en_route')`,
-		donorID, req.AlertID,
-	))
+	var donorType sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT blood_type FROM users WHERE id=$1 AND role='donor' FOR UPDATE`, donorID).Scan(&donorType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return utils.ErrorResponse(c, 404, "Donor profile not found")
+	}
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Error verifying donor: "+err.Error())
+		return utils.ErrorResponse(c, 500, "Error checking donor profile")
 	}
-	n, _ := result.RowsAffected()
+	compatible := false
+	for _, bt := range models.BloodCompatibility[models.BloodType(donorType.String)] {
+		if bt == recipient {
+			compatible = true
+			break
+		}
+	}
+	if !compatible {
+		return utils.ErrorResponse(c, 403, "This donor is not compatible with the alert blood type")
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE alert_responses SET status='completed',updated_at=NOW() WHERE donor_id=$1 AND alert_id=$2 AND status IN ('accepted','en_route')`, donorID, req.AlertID)
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Error verifying donor")
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Error verifying donor")
+	}
 	if n == 0 {
-		return utils.ErrorResponse(c, fiber.StatusNotFound, "No accepted/en-route response found for this donor/alert")
+		return utils.ErrorResponse(c, 404, "No accepted/en-route response found for this donor/alert")
 	}
-
-	// Update donation count for the donor
-	res, err := database.DB.Exec(fmt.Sprintf(`
-		UPDATE users SET donation_count=donation_count+1, status='available', updated_at=NOW()
-		WHERE id='%s'`, donorID,
-	))
+	_, err = tx.ExecContext(ctx, `UPDATE users SET donation_count=donation_count+1, status=CASE WHEN EXISTS(SELECT 1 FROM alert_responses ar JOIN alerts a ON a.id=ar.alert_id WHERE ar.donor_id=$1 AND ar.status IN ('accepted','en_route') AND a.status='active' AND a.expires_at>NOW()) THEN 'busy' ELSE 'available' END,updated_at=NOW() WHERE id=$1`, donorID)
 	if err != nil {
-		fmt.Printf("[DEBUG] Error updating donation_count for donor %s: %v\n", donorID, err)
-	} else {
-		rows, _ := res.RowsAffected()
-		fmt.Printf("[DEBUG] Updated donation_count for donor %s, rows affected: %d\n", donorID, rows)
+		return utils.ErrorResponse(c, 500, "Error recording donation count")
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO impact_logs(alert_id,donors_responded,donors_arrived) VALUES($1,(SELECT COUNT(*) FROM alert_responses WHERE alert_id=$1 AND status IN ('accepted','en_route','completed')),(SELECT COUNT(*) FROM alert_responses WHERE alert_id=$1 AND status='completed')) ON CONFLICT(alert_id) DO UPDATE SET donors_responded=EXCLUDED.donors_responded,donors_arrived=EXCLUDED.donors_arrived,updated_at=NOW()`, req.AlertID)
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Error recording donation statistics")
+	}
+	if err = tx.Commit(); err != nil {
+		return utils.ErrorResponse(c, 500, "Could not save donation")
 	}
 
-	_, _ = database.DB.Exec(fmt.Sprintf(`
-		UPDATE impact_logs
-		SET donors_arrived = donors_arrived + 1, updated_at = NOW()
-		WHERE alert_id = '%s'`, req.AlertID,
-	))
 	return utils.MessageResponse(c, "Donor verified and donation recorded successfully")
 }
 

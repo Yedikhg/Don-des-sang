@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"urgence-sang/internal/auth"
 	"urgence-sang/internal/database"
@@ -60,7 +63,7 @@ func (h *DonorHandler) NearbyAlerts(c *fiber.Ctx) error {
 			a.id, a.hospital_id,
 			u.first_name||' '||u.last_name AS hospital_name,
 			a.blood_type, a.quantity_units, a.video_url,
-			a.status, a.latitude, a.longitude, a.created_at,
+			a.status, a.latitude, a.longitude, a.created_at, a.expires_at,
 			ST_Distance(
 				ST_SetSRID(ST_MakePoint(a.longitude, a.latitude), 4326)::geography,
 				ST_SetSRID(ST_MakePoint(%f, %f), 4326)::geography
@@ -95,16 +98,16 @@ func (h *DonorHandler) NearbyAlerts(c *fiber.Ctx) error {
 		if err := rows.Scan(
 			&a.ID, &a.HospitalID, &a.HospitalName,
 			&a.BloodType, &a.QuantityUnits, &videoURL,
-			&a.Status, &a.Latitude, &a.Longitude, &a.CreatedAt,
+			&a.Status, &a.Latitude, &a.Longitude, &a.CreatedAt, &a.ExpiresAt,
 			&a.DistanceKm,
 		); err != nil {
 			continue
 		}
-		
+
 		if videoURL.Valid {
 			a.VideoURL = videoURL.String
 		}
-		
+
 		alerts = append(alerts, a)
 	}
 	return utils.SuccessResponse(c, alerts)
@@ -137,20 +140,21 @@ func (h *DonorHandler) GetAlert(c *fiber.Ctx) error {
 	}
 
 	type AlertDetail struct {
-		ID           string           `json:"id"`
-		HospitalID   string           `json:"hospital_id"`
-		HospitalName string           `json:"hospital_name"`
-		HospitalPhone string          `json:"hospital_phone"`
-		BloodType    models.BloodType `json:"blood_type"`
-		Quantity     int              `json:"quantity_units"`
-		VideoURL     string           `json:"video_url"`
-		Status       models.AlertStatus `json:"status"`
-		HospitalLat  float64          `json:"hospital_lat"`
-		HospitalLng  float64          `json:"hospital_lng"`
-		DonorLat     float64          `json:"donor_lat"`
-		DonorLng     float64          `json:"donor_lng"`
-		DistanceKm   float64          `json:"distance_km"`
-		CreatedAt    string           `json:"created_at"`
+		ID            string             `json:"id"`
+		HospitalID    string             `json:"hospital_id"`
+		HospitalName  string             `json:"hospital_name"`
+		HospitalPhone string             `json:"hospital_phone"`
+		BloodType     models.BloodType   `json:"blood_type"`
+		Quantity      int                `json:"quantity_units"`
+		VideoURL      string             `json:"video_url"`
+		Status        models.AlertStatus `json:"status"`
+		HospitalLat   float64            `json:"hospital_lat"`
+		HospitalLng   float64            `json:"hospital_lng"`
+		DonorLat      float64            `json:"donor_lat"`
+		DonorLng      float64            `json:"donor_lng"`
+		DistanceKm    float64            `json:"distance_km"`
+		CreatedAt     time.Time          `json:"created_at"`
+		ExpiresAt     time.Time          `json:"expires_at"`
 	}
 
 	var d AlertDetail
@@ -173,10 +177,10 @@ func (h *DonorHandler) GetAlert(c *fiber.Ctx) error {
 				ST_SetSRID(ST_MakePoint(a.longitude, a.latitude), 4326)::geography,
 				ST_SetSRID(ST_MakePoint(%f, %f), 4326)::geography
 			) / 1000.0 AS distance_km,
-			to_char(a.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+			a.created_at, a.expires_at
 		FROM alerts a
 		JOIN users u ON u.id = a.hospital_id
-		WHERE a.id = '%s'`,
+		WHERE a.id = '%s' AND a.status='active' AND a.expires_at > NOW()`,
 		donorLat.Float64, donorLng.Float64,
 		donorLng.Float64, donorLat.Float64,
 		alertID,
@@ -195,6 +199,7 @@ func (h *DonorHandler) GetAlert(c *fiber.Ctx) error {
 		&d.DonorLng,
 		&d.DistanceKm,
 		&d.CreatedAt,
+		&d.ExpiresAt,
 	)
 	if err == sql.ErrNoRows {
 		return utils.ErrorResponse(c, fiber.StatusNotFound, "Alert not found")
@@ -262,6 +267,9 @@ func (h *DonorHandler) UpdateLocation(c *fiber.Ctx) error {
 	if body.Latitude < -90 || body.Latitude > 90 || body.Longitude < -180 || body.Longitude > 180 {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid coordinates")
 	}
+	if !validCoordinates(body.Latitude, body.Longitude) {
+		return utils.ErrorResponse(c, 400, "Invalid coordinates")
+	}
 	res, err := database.DB.Exec(fmt.Sprintf(
 		"UPDATE users SET latitude=%.8f, longitude=%.8f, updated_at=NOW() WHERE id='%s' AND role='donor'",
 		body.Latitude, body.Longitude, donorID,
@@ -283,58 +291,82 @@ func (h *DonorHandler) RespondToAlert(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid request body")
 	}
-	if req.AlertID == "" {
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, "alert_id is required")
+	if _, err := uuid.Parse(req.AlertID); err != nil {
+		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid alert_id")
 	}
-
-	var alertStatus models.AlertStatus
-	err := database.DB.QueryRow(
-		"SELECT status FROM alerts WHERE id = $1", req.AlertID,
-	).Scan(&alertStatus)
+	ctx, cancel := context.WithTimeout(c.UserContext(), 5*time.Second)
+	defer cancel()
+	tx, err := database.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusNotFound, "Alert not found")
+		return utils.ErrorResponse(c, 503, "Database temporarily unavailable")
 	}
-	if alertStatus != models.AlertStatusActive {
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Alert is no longer active")
+	defer tx.Rollback()
+	// Consistent alert-then-donor row locking protects status transitions and counters from races.
+	var alertStatus models.AlertStatus
+	var recipient models.BloodType
+	var unexpired bool
+	err = tx.QueryRowContext(ctx, `SELECT status,blood_type,expires_at > NOW() FROM alerts WHERE id=$1 FOR UPDATE`, req.AlertID).Scan(&alertStatus, &recipient, &unexpired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return utils.ErrorResponse(c, 404, "Alert not found")
 	}
-
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Could not read alert")
+	}
+	if alertStatus != models.AlertStatusActive || !unexpired {
+		return utils.ErrorResponse(c, 400, "Alert is no longer active")
+	}
+	var donorType sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT blood_type FROM users WHERE id=$1 AND role='donor' FOR UPDATE`, donorID).Scan(&donorType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return utils.ErrorResponse(c, 403, "Donor profile required")
+	}
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Could not read donor")
+	}
+	compatible := false
+	for _, bt := range models.BloodCompatibility[models.BloodType(donorType.String)] {
+		if bt == recipient {
+			compatible = true
+			break
+		}
+	}
+	if !compatible {
+		return utils.ErrorResponse(c, 403, "This alert is not compatible with your blood type")
+	}
 	status := models.DonorResponseDeclined
 	if req.Accept {
 		status = models.DonorResponseEnRoute
 	}
-
 	var responseID string
-	err = database.DB.QueryRow(`
-		INSERT INTO alert_responses (id, alert_id, donor_id, status)
-		VALUES (gen_random_uuid(), $1, $2, $3)
-		ON CONFLICT (alert_id, donor_id) DO UPDATE SET status=$3, updated_at=NOW()
-		RETURNING id`,
-		req.AlertID, donorID, string(status),
-	).Scan(&responseID)
-	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Error recording response")
+	err = tx.QueryRowContext(ctx, `INSERT INTO alert_responses(id,alert_id,donor_id,status) VALUES(gen_random_uuid(),$1,$2,$3)
+ ON CONFLICT(alert_id,donor_id) DO UPDATE SET status=EXCLUDED.status,updated_at=NOW() WHERE alert_responses.status<>'completed' RETURNING id`, req.AlertID, donorID, string(status)).Scan(&responseID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return utils.ErrorResponse(c, 409, "Donation already completed")
 	}
-
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Error recording response")
+	}
 	if req.Accept {
-		_, _ = database.DB.Exec(
-			"UPDATE users SET status='busy', updated_at=NOW() WHERE id=$1", donorID,
-		)
-		_, _ = database.DB.Exec(`
-			UPDATE impact_logs
-			SET donors_responded = donors_responded + 1, updated_at = NOW()
-			WHERE alert_id = $1`, req.AlertID,
-		)
+		_, err = tx.ExecContext(ctx, `UPDATE users SET status='busy',updated_at=NOW() WHERE id=$1`, donorID)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE users SET status='available',updated_at=NOW() WHERE id=$1 AND status='busy' AND NOT EXISTS(SELECT 1 FROM alert_responses ar JOIN alerts a ON a.id=ar.alert_id WHERE ar.donor_id=$1 AND ar.status IN ('accepted','en_route') AND a.status='active' AND a.expires_at>NOW())`, donorID)
+	}
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Error updating donor status")
+	}
+	// Recalculate the count from unique responses; retries and declines cannot inflate it.
+	_, err = tx.ExecContext(ctx, `INSERT INTO impact_logs(alert_id,donors_responded) VALUES($1,(SELECT COUNT(*) FROM alert_responses WHERE alert_id=$1 AND status IN ('accepted','en_route','completed'))) ON CONFLICT(alert_id) DO UPDATE SET donors_responded=EXCLUDED.donors_responded,updated_at=NOW()`, req.AlertID)
+	if err != nil {
+		return utils.ErrorResponse(c, 500, "Error recording response statistics")
+	}
+	if err = tx.Commit(); err != nil {
+		return utils.ErrorResponse(c, 500, "Could not save response")
 	}
 	confirmationCode := strings.ToUpper(strings.ReplaceAll(responseID, "-", ""))
 	if len(confirmationCode) > 8 {
 		confirmationCode = confirmationCode[:8]
 	}
-	return utils.SuccessResponse(c, fiber.Map{
-		"message":           "Response recorded successfully",
-		"response_id":       responseID,
-		"confirmation_code": confirmationCode,
-		"status":            status,
-	})
+	return utils.SuccessResponse(c, fiber.Map{"message": "Response recorded successfully", "response_id": responseID, "confirmation_code": confirmationCode, "status": status})
 }
 
 // GET /api/v1/donors/history
@@ -363,7 +395,7 @@ func (h *DonorHandler) History(c *fiber.Ctx) error {
 		ID           string                     `json:"id"`
 		AlertID      string                     `json:"alert_id"`
 		Status       models.DonorResponseStatus `json:"status"`
-		BloodType    models.BloodType            `json:"blood_type"`
+		BloodType    models.BloodType           `json:"blood_type"`
 		HospitalName string                     `json:"hospital_name"`
 		CreatedAt    string                     `json:"created_at"`
 	}
@@ -385,16 +417,16 @@ func (h *DonorHandler) Stats(c *fiber.Ctx) error {
 	fmt.Printf("[DEBUG] Stats endpoint called with donorID: %s\n", donorID)
 
 	type DonorStats struct {
-		DonationCount       int     `json:"donation_count"`
-		LivesImpacted       int     `json:"lives_impacted"`
-		AlertsReceived      int     `json:"alerts_received"`
-		ResponsesAccepted   int     `json:"responses_accepted"`
-		ResponsesDeclined   int     `json:"responses_declined"`
-		CompletedDonations  int     `json:"completed_donations"`
-		ImpactScore         int     `json:"impact_score"`
-		LastDonationAt      *string `json:"last_donation_at"`
-		NextEligibleAt      *string `json:"next_eligible_at"`
-		RankLabel           string  `json:"rank_label"`
+		DonationCount      int     `json:"donation_count"`
+		LivesImpacted      int     `json:"lives_impacted"`
+		AlertsReceived     int     `json:"alerts_received"`
+		ResponsesAccepted  int     `json:"responses_accepted"`
+		ResponsesDeclined  int     `json:"responses_declined"`
+		CompletedDonations int     `json:"completed_donations"`
+		ImpactScore        int     `json:"impact_score"`
+		LastDonationAt     *string `json:"last_donation_at"`
+		NextEligibleAt     *string `json:"next_eligible_at"`
+		RankLabel          string  `json:"rank_label"`
 	}
 
 	var stats DonorStats
@@ -480,7 +512,7 @@ func (h *DonorHandler) Stats(c *fiber.Ctx) error {
 			ORDER BY ar.updated_at DESC
 			LIMIT 1`, donorID,
 		).Scan(&nextEligible)
-		
+
 		if errNext == nil && nextEligible != nil {
 			stats.NextEligibleAt = nextEligible
 		}

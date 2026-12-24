@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -30,18 +32,20 @@ type AIRequest struct {
 type AIResponse struct {
 	// The Python service returns "ranked_ids". Keep backward compatibility with
 	// earlier names too.
-	RankedIDs   []string `json:"ranked_ids"`
+	RankedIDs    []string `json:"ranked_ids"`
 	RankedDonors []string `json:"ranked_donor_ids"`
 }
 
 type AIService struct {
 	serviceURL string
+	token      string
 	client     *http.Client
 }
 
 func NewAIService() *AIService {
 	return &AIService{
 		serviceURL: config.App.AIServiceURL,
+		token:      config.App.AIRankToken,
 		client:     &http.Client{Timeout: 10 * time.Second},
 	}
 }
@@ -58,7 +62,7 @@ func (s *AIService) RankDonors(req AIRequest) ([]string, error) {
 	}
 
 	if s.serviceURL == "" {
-		return fallback(), nil
+		return fallback(), errors.New("ranking service unavailable or invalid")
 	}
 
 	body, err := json.Marshal(req)
@@ -71,26 +75,45 @@ func (s *AIService) RankDonors(req AIRequest) ([]string, error) {
 		s.serviceURL+"/rank", bytes.NewReader(body),
 	)
 	if err != nil {
-		return fallback(), nil
+		return fallback(), errors.New("ranking service unavailable or invalid")
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if s.token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+s.token)
+	}
 
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
-		return fallback(), nil
+		return fallback(), errors.New("ranking service unavailable or invalid")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fallback(), fmt.Errorf("ranking service status %d", resp.StatusCode)
+	}
 
 	var aiResp AIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&aiResp); err != nil {
-		return fallback(), nil
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&aiResp); err != nil {
+		return fallback(), errors.New("ranking service unavailable or invalid")
 	}
 	ranked := aiResp.RankedDonors
 	if len(ranked) == 0 {
 		ranked = aiResp.RankedIDs
 	}
 	if len(ranked) == 0 {
-		return fallback(), nil
+		return fallback(), errors.New("ranking service unavailable or invalid")
+	}
+	if len(ranked) != len(req.Donors) {
+		return fallback(), errors.New("ranking service returned wrong number of donors")
+	}
+	valid := map[string]bool{}
+	for _, d := range req.Donors {
+		valid[d.ID] = true
+	}
+	for _, id := range ranked {
+		if !valid[id] {
+			return fallback(), errors.New("invalid or repeated ranked donor")
+		}
+		delete(valid, id)
 	}
 	return ranked, nil
 }

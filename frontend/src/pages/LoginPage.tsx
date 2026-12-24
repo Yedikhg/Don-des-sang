@@ -4,8 +4,8 @@ import { motion } from 'framer-motion'
 import { toast } from 'sonner'
 import { Droplets, Loader2, Eye, EyeOff } from 'lucide-react'
 import { auth as authApi } from '../services/api'
-import { useApp } from '../context/AppContext'
-import type { BackendUser } from '../context/AppContext'
+import { useApp } from '../context/useApp'
+import type { BackendUser } from '../context/useApp'
 import { useTranslation } from 'react-i18next'
 import LanguageSwitcher from '../components/LanguageSwitcher'
 
@@ -25,16 +25,10 @@ export default function LoginPage() {
     }
     setLoading(true)
     try {
-      console.log('[LoginPage] Attempting login...')
       const res = await authApi.login({ email: form.email, password: form.password })
-      console.log('[LoginPage] Login response:', res)
-      console.log('[LoginPage] Token received:', res.data.token.substring(0, 20) + '...')
-      console.log('[LoginPage] User received:', res.data.user)
       
       login(res.data.token, res.data.user as BackendUser)
       
-      console.log('[LoginPage] After login() call, checking localStorage...')
-      console.log('[LoginPage] Token in localStorage:', localStorage.getItem('token')?.substring(0, 20) + '...')
       
       toast.success(`${t('login.welcome_back')} ${res.data.user.first_name} !`)
       const role = res.data.user.role
@@ -42,7 +36,6 @@ export default function LoginPage() {
       else if (role === 'hospital') navigate('/hospital/dashboard')
       else navigate('/')
     } catch (err: unknown) {
-      console.error('[LoginPage] Login error:', err)
       toast.error((err as Error).message ?? t('login.invalid_credentials'))
     } finally {
       setLoading(false)

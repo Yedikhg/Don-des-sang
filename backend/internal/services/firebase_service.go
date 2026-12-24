@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -38,7 +40,7 @@ func NewFirebaseService() *FirebaseService {
 // SendToToken sends a push notification to a single FCM device token.
 func (f *FirebaseService) SendToToken(fcmToken, title, body string, data map[string]string) error {
 	if f.serverKey == "" || fcmToken == "" {
-		return nil
+		return errors.New("FCM not configured")
 	}
 	payload := FCMPayload{
 		To:   fcmToken,
@@ -68,6 +70,13 @@ func (f *FirebaseService) SendToToken(fcmToken, title, body string, data map[str
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("FCM returned status %d", resp.StatusCode)
+	}
+	var result struct {
+		Success int `json:"success"`
+		Failure int `json:"failure"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16*1024)).Decode(&result); err != nil || result.Success != 1 || result.Failure != 0 {
+		return errors.New("FCM did not confirm provider acceptance")
 	}
 	return nil
 }

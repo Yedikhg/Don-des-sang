@@ -1,4 +1,4 @@
-FROM golang:1.24-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 
 WORKDIR /app
 
@@ -13,7 +13,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o /backend-app ./cmd/main.go
 
 # Étape finale avec une image très légère
-FROM alpine:latest
+FROM alpine:3.22
 WORKDIR /root/
 
 # Copier l'exécutable compilé

@@ -1,10 +1,10 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useCallback } from 'react'
 import LanguageSwitcher from '../components/LanguageSwitcher'
 import { useTranslation } from 'react-i18next'
 import { pushDonorGpsToServer } from '../lib/donorLocationSync'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { useApp } from '../context/AppContext'
+import { useApp } from '../context/useApp'
 import { donor as donorApi, type DonorHistoryItem, type DonorStats } from '../services/api'
 import {
   Droplets,
@@ -97,10 +97,10 @@ export default function DonorDashboard() {
     localStorage.setItem('donor_notifications', JSON.stringify(newSettings))
   }
 
-  async function checkUrgentAlerts() {
+  const checkUrgentAlerts = useCallback(async () => {
     try {
       const res = await donorApi.nearbyAlerts()
-      const list = Array.isArray(res.data) ? (res.data as any[]) : []
+      const list = Array.isArray(res.data) ? res.data : []
       if (list.length === 0) return
 
       // Pick nearest first (API already sorts by distance_km)
@@ -124,7 +124,7 @@ export default function DonorDashboard() {
     } catch {
       // silent: don't spam the user
     }
-  }
+  }, [t, navigate])
 
   const responseRate = stats && stats.alerts_received > 0 
     ? Math.round((stats.responses_accepted / stats.alerts_received) * 100) 
@@ -157,7 +157,7 @@ export default function DonorDashboard() {
       }
     })
     return data
-  }, [history])
+  }, [history, t])
 
   const monthlyChartData = useMemo(() => {
     const months = [t('donor_dashboard.jan'), t('donor_dashboard.feb'), t('donor_dashboard.mar'), t('donor_dashboard.apr'), t('donor_dashboard.may'), t('donor_dashboard.jun'), t('donor_dashboard.jul'), t('donor_dashboard.aug'), t('donor_dashboard.sep'), t('donor_dashboard.oct'), t('donor_dashboard.nov'), t('donor_dashboard.dec')]
@@ -189,7 +189,7 @@ export default function DonorDashboard() {
       }
     })
     return data
-  }, [history])
+  }, [history, t])
 
   const derniereDonationText = stats?.last_donation_at
     ? formatDateTime(stats.last_donation_at)
@@ -203,23 +203,19 @@ export default function DonorDashboard() {
     ? t('donor_dashboard.available_now')
     : '-'
 
-  async function loadDashboard() {
-    console.log('[DonorDashboard] Loading dashboard...')
-    console.log('[DonorDashboard] Token in localStorage:', localStorage.getItem('token')?.substring(0, 20) + '...')
+  const loadDashboard = useCallback(async () => {
     setLoading(true)
     try {
       const [statsRes, historyRes] = await Promise.all([
         donorApi.stats(),
         donorApi.history(),
       ])
-      console.log('[DonorDashboard] Stats received:', statsRes)
-      console.log('[DonorDashboard] History received:', historyRes)
       setStats(statsRes.data)
       const historyList: DonorHistoryItem[] = Array.isArray(historyRes.data) ? historyRes.data : []
       setHistory(historyList)
 
       // Keep temporary "don en cours" shortcut until hospital confirms completion.
-      const raw = localStorage.getItem('active_donation_context')
+      const raw = sessionStorage.getItem('active_donation_context')
       if (raw) {
         try {
           const parsed = JSON.parse(raw) as { alert_id?: string }
@@ -231,8 +227,8 @@ export default function DonorDashboard() {
                 (h.status === 'completed' || h.response_status === 'completed')
             )
             if (completed) {
-              localStorage.removeItem('active_donation_context')
-              localStorage.removeItem(`confirmation_code_${alertId}`)
+              sessionStorage.removeItem('active_donation_context')
+              sessionStorage.removeItem(`confirmation_code_${alertId}`)
               setActiveDonationAlertId(null)
             } else {
               setActiveDonationAlertId(alertId)
@@ -245,23 +241,22 @@ export default function DonorDashboard() {
         setActiveDonationAlertId(null)
       }
     } catch (err: unknown) {
-      console.error('[DonorDashboard] Error loading:', err)
       toast.error((err as Error).message ?? t('donor_dashboard.loading_error'))
     } finally {
       setLoading(false)
     }
-  }
+  }, [t])
 
   useEffect(() => {
-    loadDashboard()
-  }, [])
+    void loadDashboard()
+  }, [loadDashboard])
 
   useEffect(() => {
     // Lightweight polling to "alert" donors quickly (no realtime infra yet).
     void checkUrgentAlerts()
-    const t = setInterval(() => void checkUrgentAlerts(), 10000)
-    return () => clearInterval(t)
-  }, [])
+    const timer = setInterval(() => void checkUrgentAlerts(), 10000)
+    return () => clearInterval(timer)
+  }, [checkUrgentAlerts])
 
   useEffect(() => {
     if (!activeDonationAlertId || !navigator.geolocation) return

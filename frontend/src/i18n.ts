@@ -14,24 +14,25 @@ const fr = {
     },
     landing: {
       hackathon: 'Projet GNEC 2026 — ODD 3',
+      try_demo: 'Essayer une alerte fictive sans compte',
       hero_title: 'Chaque goutte compte. Sauvez une vie aujourd\'hui.',
-      hero_subtitle: 'Urgence-Sang connecte instantanément les donneurs de sang avec les hôpitaux en situation d\'urgence grâce à une IA intelligente.',
+      hero_subtitle: 'Urgence-Sang présente un prototype de mise en relation entre donneurs et établissements fictifs.',
       become_donor: 'S\'inscrire comme donneur',
       hospital_access: 'Espace établissement',
-      verified_hospitals: 'Hôpitaux vérifiés',
+      verified_hospitals: 'Espace établissement démo',
       realtime_matching: 'Matching en temps réel',
       measurable_impact: 'Impact mesurable',
       scroll: 'Défiler',
       stats: {
-        lives_saved: 'Vies sauvées',
-        partner_hospitals: 'Hôpitaux partenaires',
-        active_donors: 'Donneurs actifs',
-        avg_response_time: 'Temps de réponse moyen'
+        blood_groups: 'Groupes sanguins',
+        spaces: 'Espaces de démonstration',
+        languages: 'Langues disponibles',
+        prototype: 'Prototype technique'
       },
       how_it_works: {
         process: 'Processus',
         how_it_works_title: 'COMMENT<br />ÇA FONCTIONNE',
-        description: 'De l\'alerte critique au don effectif, un processus optimisé par l\'IA en moins de 15 minutes.',
+        description: 'Découvrez le parcours de démonstration, de l’alerte fictive à la confirmation de réponse.',
         steps: [
           {
             title: "L'hôpital lance l'alerte",
@@ -43,14 +44,14 @@ const fr = {
           },
           {
             title: "Le donneur sauve une vie",
-            desc: "Notification push urgente. Acceptation en un clic. Guidage GPS vers l'hôpital."
+            desc: "Consultation des alertes, réponse et affichage d’un itinéraire de démonstration."
           }
         ]
       },
       odd3: {
         subtitle: 'Nations Unies · Agenda 2030',
         title: 'BONNE SANTÉ<br />ET BIEN-ÊTRE',
-        description: "Urgence-Sang contribue directement à l'ODD 3 en réduisant la mortalité évitable, en renforçant les systèmes de santé locaux et en rendant l'accès aux soins plus équitable en Afrique.",
+        description: "Urgence-Sang est un prototype inspiré de l’ODD 3. Ses bénéfices cliniques ne sont pas démontrés.",
         points: [
           'Réduire la mortalité évitable',
           'Renforcer les capacités locales',
@@ -62,12 +63,12 @@ const fr = {
         subtitle: 'Fonctionnalités',
         title: 'LA TECHNOLOGIE<br />AU SERVICE<br />DE L\'URGENCE',
         items: [
-          { title: 'Hôpitaux vérifiés', desc: "Chaque établissement est validé via licence médicale officielle. Zéro fraude possible." },
+          { title: 'Espace établissement démo', desc: "Inscription des établissements fictifs. La certification médicale réelle n’est pas disponible dans cette démonstration." },
           { title: 'IA de matching', desc: "Compatibilité sanguine et géolocalisation en temps réel pour des connexions ultra-rapides." },
           { title: 'Vidéo de motivation', desc: "Les hôpitaux partagent une courte vidéo pour humaniser l'appel et booster les réponses." },
           { title: 'GPS intégré', desc: "Itinéraire en temps réel pour que le donneur arrive le plus vite possible." },
           { title: 'Gamification', desc: "Trophées, badges et classements pour récompenser les héros les plus engagés." },
-          { title: 'Vérification santé', desc: "L'IA valide l'aptitude du donneur via 5 questions rapides avant chaque déplacement." }
+          { title: 'Assistant informatif', desc: 'Questions générales sur le don. Aucun avis médical ni verdict d’aptitude.' }
         ]
       },
       testimonials: {
@@ -138,7 +139,7 @@ const fr = {
         email: 'Email',
         email_placeholder: 'ahmed@email.com',
         password: 'Mot de passe',
-        password_placeholder: 'Minimum 8 caractères',
+        password_placeholder: '8 à 72 octets',
         phone: 'Téléphone',
         phone_placeholder: '+212 6XX XX XX XX',
         age: 'Âge',
@@ -157,15 +158,15 @@ const fr = {
         locate_me: 'Me localiser maintenant',
         locating: 'Localisation en cours...',
         location_saved: 'Position enregistrée ✓',
-        privacy_note: '🔒 Votre position n\'est partagée avec les hôpitaux qu\'en cas d\'alerte active. Elle est chiffrée et supprimée après chaque session.',
+        privacy_note: '🔒 Votre position est utilisée par le système de démonstration. Utilisez des coordonnées fictives, pas votre adresse personnelle.',
         or: 'ou',
         manual_location: 'Définir ma position manuellement',
         manual_location_set: 'Position définie sur Casablanca'
       },
       chat: {
         title: 'Assistant IA — Urgence-Sang',
-        subtitle: 'Conseiller en santé',
-        greeting: 'Bonjour ! Je suis l\'assistant IA d\'Urgence-Sang. Pour vérifier votre aptitude au don, pouvez-vous vous déplacer maintenant ?',
+        subtitle: 'Assistant informatif — démonstration',
+        greeting: 'Bonjour ! Je suis l\'assistant IA d\'Urgence-Sang. Posez uniquement des questions générales, sans données personnelles ou médicales.',
         unavailable: 'Je n\'ai pas pu analyser votre réponse.',
         service_unavailable: 'Service IA indisponible. Veuillez réessayer.',
         placeholder: 'Écrivez votre réponse...'
@@ -620,24 +621,25 @@ const en = {
     },
     landing: {
       hackathon: 'Hackathon GNEC 2026 — SDG 3',
+      try_demo: 'Try a fictional alert without an account',
       hero_title: 'Every drop counts. Save a life today.',
-      hero_subtitle: 'Urgence-Sang instantly connects blood donors with hospitals in emergency situations using smart AI.',
+      hero_subtitle: 'Urgence-Sang presents a prototype connecting fictional donors and facilities.',
       become_donor: 'Register as a Donor',
       hospital_access: 'Hospital Space',
-      verified_hospitals: 'Verified Hospitals',
+      verified_hospitals: 'Demo hospital workspace',
       realtime_matching: 'Real-time Matching',
       measurable_impact: 'Measurable Impact',
       scroll: 'Scroll',
       stats: {
-        lives_saved: 'Lives saved',
-        partner_hospitals: 'Partner hospitals',
-        active_donors: 'Active donors',
-        avg_response_time: 'Avg response time'
+        blood_groups: 'Blood types',
+        spaces: 'Demo workspaces',
+        languages: 'Available languages',
+        prototype: 'Technical prototype'
       },
       how_it_works: {
         process: 'Process',
         how_it_works_title: 'HOW IT<br />WORKS',
-        description: 'From critical alert to successful donation, an AI-optimized process in less than 15 minutes.',
+        description: 'Explore the demo flow from fictional alert to response confirmation.',
         steps: [
           {
             title: 'Hospital sends alert',
@@ -649,14 +651,14 @@ const en = {
           },
           {
             title: 'Donor saves a life',
-            desc: 'Urgent push notification. One-click acceptance. GPS guidance to the hospital.'
+            desc: 'View alerts, respond, and display demo directions.'
           }
         ]
       },
       odd3: {
         subtitle: 'United Nations · 2030 Agenda',
         title: 'GOOD HEALTH<br />AND WELL-BEING',
-        description: 'Urgence-Sang directly contributes to SDG 3 by reducing preventable mortality, strengthening local health systems, and making healthcare access more equitable in Africa.',
+        description: 'Urgence-Sang is a prototype inspired by SDG 3. Its clinical benefits are not established.',
         points: [
           'Reduce preventable mortality',
           'Strengthen local capacities',
@@ -668,12 +670,12 @@ const en = {
         subtitle: 'Features',
         title: 'TECHNOLOGY AT<br />THE SERVICE<br />OF EMERGENCY',
         items: [
-          { title: 'Verified hospitals', desc: 'Each facility is validated via official medical license. Zero fraud possible.' },
+          { title: 'Demo hospital workspace', desc: 'Registration for fictional facilities. Real medical certification is not available in this demo.' },
           { title: 'Matching AI', desc: 'Blood compatibility and real-time geolocation for ultra-fast connections.' },
           { title: 'Motivational video', desc: 'Hospitals share a short video to humanize the call and boost responses.' },
           { title: 'Integrated GPS', desc: 'Real-time directions so the donor arrives as quickly as possible.' },
           { title: 'Gamification', desc: 'Trophies, badges, and leaderboards to reward the most engaged heroes.' },
-          { title: 'Health verification', desc: 'AI validates donor eligibility via 5 quick questions before each trip.' }
+          { title: 'Informational assistant', desc: 'General donation questions. No medical advice or eligibility verdict.' }
         ]
       },
       testimonials: {
@@ -744,7 +746,7 @@ const en = {
         email: 'Email',
         email_placeholder: 'ahmed@email.com',
         password: 'Password',
-        password_placeholder: 'Minimum 8 characters',
+        password_placeholder: '8–72 bytes',
         phone: 'Phone',
         phone_placeholder: '+212 6XX XX XX XX',
         age: 'Age',
@@ -763,15 +765,15 @@ const en = {
         locate_me: 'Locate me now',
         locating: 'Locating...',
         location_saved: 'Position saved ✓',
-        privacy_note: '🔒 Your location is only shared with hospitals during an active alert. It is encrypted and deleted after each session.',
+        privacy_note: '🔒 Your location is used by the demo. Use fictional coordinates, not your personal address.',
         or: 'or',
         manual_location: 'Set my location manually',
         manual_location_set: 'Location set to Casablanca'
       },
       chat: {
         title: 'AI Assistant — Urgence-Sang',
-        subtitle: 'Health Advisor',
-        greeting: 'Hello! I am the Urgence-Sang AI assistant. To verify your eligibility to donate, can you move now?',
+        subtitle: 'Informational assistant — demo',
+        greeting: 'Hello! I am the Urgence-Sang AI assistant. Ask only general questions, without personal or medical information.',
         unavailable: 'I couldn\'t analyze your response.',
         service_unavailable: 'AI service unavailable. Please try again.',
         placeholder: 'Write your response...'
@@ -1225,24 +1227,25 @@ const ar = {
     },
     landing: {
       hackathon: 'هاكاثون GNEC 2026 — ODD 3',
+      try_demo: 'جرب تنبيهًا خياليًا دون حساب',
       hero_title: 'كل قطرة تهم. أنقذ حياة اليوم.',
-      hero_subtitle: 'يقوم Urgence-Sang بربط متبرعي الدم فورًا بالمستشفيات في حالات الطوارئ باستخدام الذكاء الاصطناعي.',
+      hero_subtitle: 'يعرض Urgence-Sang نموذجًا أوليًا يربط متبرعين ومنشآت خيالية.',
       become_donor: 'كن متبرعاً',
       hospital_access: 'دخول المستشفى',
-      verified_hospitals: 'مستشفيات موثقة',
+      verified_hospitals: 'مساحة المستشفى التجريبية',
       realtime_matching: 'تطابق في الوقت الحقيقي',
       measurable_impact: 'تأثير قابل للقياس',
       scroll: 'تمرير',
       stats: {
-        lives_saved: 'أرواح أنقذت',
-        partner_hospitals: 'مستشفيات شريكة',
-        active_donors: 'متبرعون نشطون',
-        avg_response_time: 'متوسط وقت الاستجابة'
+        blood_groups: 'فصائل الدم',
+        spaces: 'مساحات العرض التجريبي',
+        languages: 'اللغات المتاحة',
+        prototype: 'نموذج تقني أولي'
       },
       how_it_works: {
         process: 'العملية',
         how_it_works_title: 'كيف<br />تعمل',
-        description: 'من التنبيه الحرج إلى التبرع الناجح، عملية محسنة بالذكاء الاصطناعي في أقل من 15 دقيقة.',
+        description: 'استكشف مسار العرض التجريبي من تنبيه خيالي إلى تأكيد الاستجابة.',
         steps: [
           {
             title: 'المستشفى يرسل التنبيه',
@@ -1254,14 +1257,14 @@ const ar = {
           },
           {
             title: 'المتبرع ينقذ حياة',
-            desc: 'إشعار دفع عاجل. قبول بنقرة واحدة. توجيه GPS إلى المستشفى.'
+            desc: 'عرض التنبيهات والاستجابة وعرض المسار التجريبي.'
           }
         ]
       },
       odd3: {
         subtitle: 'الأمم المتحدة · أجندة 2030',
         title: 'صحة جيدة<br />وفرح',
-        description: 'يساهم Urgence-Sang مباشرة في الهدف 3 من أهداف التنمية المستدامة من خلال تقليل الوفيات القابلة للوقاية، وتعزيز الأنظمة الصحية المحلية، وجعل الوصول إلى الرعاية الصحية أكثر إنصافًا في إفريقيا.',
+        description: 'Urgence-Sang نموذج أولي مستوحى من الهدف الثالث للتنمية المستدامة. لم تثبت فوائده الطبية.',
         points: [
           'تقليل الوفيات القابلة للوقاية',
           'تعزيز القدرات المحلية',
@@ -1273,12 +1276,12 @@ const ar = {
         subtitle: 'الميزات',
         title: 'التكنولوجيا في<br />خدمة<br />الطوارئ',
         items: [
-          { title: 'مستشفيات موثقة', desc: 'يتم التحقق من كل منشأة عبر ترخيص طبي رسمي. لا احتمال للاحتيال.' },
+          { title: 'مساحة المستشفى التجريبية', desc: 'تسجيل منشآت خيالية. التحقق الطبي الحقيقي غير متاح في هذا العرض.' },
           { title: 'ذكاء اصطناعي للتطابق', desc: 'توافق فصيلة الدم وتحديد الموقع الجغرافي في الوقت الحقيقي لاتصالات فائقة السرعة.' },
           { title: 'فيديو تحفيزي', desc: 'تشارك المستشفيات فيديو قصير لإضفاء طابع إنساني على النداء وزيادة الاستجابات.' },
           { title: 'GPS متكامل', desc: 'اتجاهات في الوقت الحقيقي حتى يصل المتبرع في أسرع وقت ممكن.' },
           { title: 'اللعبة', desc: 'كؤوس وشارات وتصنيفات لتكريم الأبطال الأكثر تفاعلاً.' },
-          { title: 'التحقق الصحي', desc: 'يُتحقق الذكاء الاصطناعي من أهلية المتبرع عبر 5 أسئلة سريعة قبل كل رحلة.' }
+          { title: 'مساعد معلوماتي', desc: 'أسئلة عامة عن التبرع. لا يقدم نصيحة طبية أو قرار الأهلية.' }
         ]
       },
       testimonials: {
@@ -1349,7 +1352,7 @@ const ar = {
         email: 'البريد الإلكتروني',
         email_placeholder: 'ahmed@email.com',
         password: 'كلمة المرور',
-        password_placeholder: '8 أحرف على الأقل',
+        password_placeholder: '8 إلى 72 بايت',
         phone: 'الهاتف',
         phone_placeholder: '+212 6XX XX XX XX',
         age: 'العمر',
@@ -1368,15 +1371,15 @@ const ar = {
         locate_me: 'حدد موقعي الآن',
         locating: 'جارٍ تحديد الموقع...',
         location_saved: 'تم حفظ الموقع ✓',
-        privacy_note: '🔒 لا تتم مشاركة موقعك مع المستشفيات إلا في حالة تنبيه نشط. يتم تشفيره وحذفه بعد كل جلسة.',
+        privacy_note: '🔒 يستخدم العرض التجريبي موقعك. استخدم إحداثيات خيالية وليس عنوانك الشخصي.',
         or: 'أو',
         manual_location: 'حدد موقعي يدويًا',
         manual_location_set: 'تم ضبط الموقع على الدار البيضاء'
       },
       chat: {
         title: 'مساعد الذكاء الاصطناعي — Urgence-Sang',
-        subtitle: 'مستشار صحي',
-        greeting: 'مرحبًا! أنا مساعد الذكاء الاصطناعي لـ Urgence-Sang. للتحقق من أهليتك للتبرع، هل يمكنك التحرك الآن؟',
+        subtitle: 'مساعد معلوماتي — عرض تجريبي',
+        greeting: 'مرحبًا! أنا مساعد الذكاء الاصطناعي لـ Urgence-Sang. اطرح أسئلة عامة فقط دون بيانات شخصية أو طبية.',
         unavailable: 'لم أتمكن من تحليل ردك.',
         service_unavailable: 'خدمة الذكاء الاصطناعي غير متاحة. يرجى المحاولة مرة أخرى.',
         placeholder: 'اكتب ردك...'

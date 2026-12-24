@@ -8,9 +8,9 @@ Urgence-Sang est une plateforme communautaire de mise en relation entre hopitaux
 - **API :** https://urgence-sang-api.onrender.com/health
 - **Assistant :** https://urgence-sang-assistant.onrender.com/health
 
-Démonstration publique : utiliser uniquement des données fictives. Le parcours inscription, connexion, alerte compatible à proximité, réponse, confirmation par l’hôpital et historique a été testé sur le serveur déployé. Ce site ne doit pas servir à traiter une urgence médicale réelle : la validation administrative des hôpitaux et les notifications Firebase ne sont pas opérationnelles dans cette démonstration. Le service de classement et l’assistant sont déployés séparément ; l’assistant fonctionne sans clé Gemini comme guide de démonstration, sans verdict d’aptitude médicale.
+Démonstration publique : utiliser uniquement des données fictives. Le parcours inscription, connexion, alerte compatible à proximité, réponse, confirmation par l’hôpital et historique est couvert par les vérifications locales. Ce site ne doit pas servir à traiter une urgence médicale réelle : la validation administrative des hôpitaux et les notifications Firebase ne sont pas opérationnelles dans cette démonstration. Le service de classement et l’assistant sont déployés séparément ; l’assistant fonctionne comme guide de démonstration déterministe sans service LLM distant, sans verdict d’aptitude médicale.
 
-Les services gratuits peuvent redémarrer lentement après inactivité. La base gratuite actuelle expire le **31 octobre 2026** ; conserver le service après cette date exige une sauvegarde et une migration ou un renouvellement.
+Les services gratuits peuvent redémarrer lentement après inactivité. L’ancienne base gratuite a expiré le **31 octobre 2026**. Un redéploiement nécessite une base PostgreSQL/PostGIS dédiée ; ne pas prétendre avoir restauré les anciennes données sans une sauvegarde.
 
 ## Vision du projet
 
@@ -21,7 +21,7 @@ La plateforme permet :
 - aux hopitaux de creer rapidement une alerte d urgence
 - aux donneurs de s inscrire, declarer leur disponibilite et recevoir des alertes ciblees
 - au systeme de filtrer les donneurs compatibles par groupe sanguin et proximite
-- a l IA de prioriser les profils les plus susceptibles de repondre vite
+- a un classement heuristique de prioriser les profils selon la distance et les dons précédents
 
 ## Probleme que nous resolvons
 
@@ -31,7 +31,7 @@ Dans de nombreuses situations, les banques de sang et les structures hospitalier
 - une recherche geographique des donneurs
 - une compatibilite sanguine integree
 - des notifications rapides
-- un support IA pour le classement des donneurs et le pre-screening conversationnel
+- un classement heuristique des donneurs et guide conversationnel de démonstration
 
 ## Architecture generale
 
@@ -94,10 +94,10 @@ Le microservice IA se trouve dans `ai_service/`.
 Il s agit d un service Python base sur Flask. Il fournit plusieurs fonctions intelligentes :
 
 - classement des donneurs par priorite via `POST /rank`
-- chatbot de pre-screening medical via `POST /chat`
+- guide conversationnel non médical via `POST /chat`
 - generation de messages de motivation via `POST /motivate`
 
-Le service peut exploiter Gemini quand la cle API est disponible, avec un mode fallback pour continuer a fonctionner meme sans le modele distant.
+Le classement est une formule pondérée (distance et historique de dons, facteur temporel indicatif), pas un modèle entraîné. Le guide ne sollicite aucune IA externe et ne détermine jamais l’aptitude médicale. L’API valide ses entrées et borne les requêtes. `AI_RANK_TOKEN` facultatif protège le classement s’il est renseigné sur Go et Flask.
 
 ## Structure du depot
 
@@ -116,7 +116,7 @@ Le flux principal du projet suit cette logique :
 1. Un hopital cree une alerte avec un groupe sanguin, un niveau d urgence et une position.
 2. Le backend recherche dans la base les donneurs compatibles et proches.
 3. Le microservice IA classe les donneurs par probabilite de reponse rapide.
-4. Le systeme envoie des notifications aux profils les plus pertinents.
+4. La démonstration affiche les alertes pertinentes à la consultation ; le système de notifications Firebase hérité n’est pas opérationnel et aucune notification externe n’est envoyée en mode démo.
 5. Les donneurs peuvent accepter, refuser ou se rendre au point de don.
 6. L hopital suit l evolution de l alerte et cloture l intervention.
 
@@ -206,7 +206,7 @@ Exemple : `ai_service/.env.example`
 
 ```bash
 cd frontend
-npm install --legacy-peer-deps
+npm ci
 npm run dev
 ```
 
@@ -217,7 +217,7 @@ Le frontend sera disponible en local sur Vite.
 ```bash
 cd backend
 cp .env.example .env
-go mod tidy
+go mod download
 go run ./cmd/main.go
 ```
 
@@ -225,18 +225,20 @@ go run ./cmd/main.go
 
 ```bash
 cd ai_service
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env
-python app.py
+PORT=5001 python app.py
 ```
 
 ## Déploiement Render actuel
 
-L’interface et l’API sont hébergées sur Render et se redéploient depuis la branche `main`.
+L’interface et l’API ont été déployées sur Render depuis la branche `main`. Vérifier `/health` avant d’utiliser le parcours web ; l’ancienne base gratuite a expiré le 31 octobre 2026, une nouvelle base dédiée est requise.
 
 - Construction de l’API : `cd backend && mkdir -p bin && go build -o bin/api ./cmd/main.go`
 - Démarrage : `cd backend && ./bin/api`
-- Interface : `cd frontend && npm install --legacy-peer-deps --no-audit --no-fund && npm run build`
+- Interface : `cd frontend && npm ci --no-audit --no-fund && npm run build`
 - Dossier public : `frontend/dist`
 - Réécriture SPA : `/*` vers `/index.html` (HTTP 200).
 - `VITE_API_URL` : `https://urgence-sang-api.onrender.com/api/v1`.
@@ -261,12 +263,56 @@ Le depot contient deja :
 
 - un frontend complet React/Vite
 - un backend Go structure avec handlers, services et middleware
-- un microservice IA Python fonctionnel
+- un microservice Python de classement et de guide démo
 - des exemples de configuration `.env`
 - un schema de base de donnees
 - des scripts utilitaires et de test
 
 ## Resume
 
-Urgence-Sang est une plateforme numerique d urgence transfusionnelle qui connecte les hopitaux et les donneurs de sang en temps reel. Le projet repose sur un frontend moderne, un backend robuste en Go et un microservice IA en Python pour accelerer la mobilisation des bons donneurs au bon moment.
+Urgence-Sang est une plateforme numerique d urgence transfusionnelle qui connecte les hopitaux et les donneurs de sang en temps reel. Le projet repose sur un frontend moderne, un backend Go structuré et un microservice Python de classement pour accélérer la mobilisation des bons donneurs au bon moment.
 
+
+## Démarrer une démonstration locale de zéro (données fictives exclusivement)
+
+Prérequis : Go **1.26.12**, Node.js 24, Python 3.12, PostgreSQL 16 avec PostGIS 3.5 (Docker facultatif). Pour un environnement jetable local :
+
+```sh
+docker run --rm -d --name urgence-sang-db -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_PASSWORD=local-demo-password -e POSTGRES_DB=urgence_sang_demo \
+  postgis/postgis:16-3.5
+cd backend
+export DATABASE_URL='postgres://postgres:local-demo-password@localhost:5432/urgence_sang_demo?sslmode=disable'
+export DATABASE_AUTO_MIGRATE=true
+export JWT_SECRET="$(openssl rand -hex 32)"
+export DEMO_MODE=true
+export PUBLIC_API_URL=http://localhost:8080
+export AI_SERVICE_URL=http://localhost:5001
+go run ./cmd/main.go
+```
+
+Puis lancer l'assistant sur le port 5001 et le frontend (`npm ci && npm run dev`). Le schéma initialise uniquement les référentiels ; aucun compte administrateur, mot de passe ou donnée personnelle n’est créé par défaut. Inscrivez un hôpital fictif et un donneur fictif de groupe compatible, proches géographiquement. Pour tester rapidement l'interface, la page d'accueil propose une simulation sans compte ni écriture serveur.
+
+Hébergement : `DATABASE_AUTO_MIGRATE=true` initialise directement une **base dédiée existante** ; `DATABASE_NAME` reste disponible pour un serveur vous autorisant à créer une base logique. Ne pas configurer les deux simultanément. `DEMO_MODE=true` permet seulement la création d'alertes sans approbation d'hôpital dans une démo isolée. Le défaut est `false` et exige l'approbation. Un JWT avec secret privé d’au moins 32 caractères est obligatoire. Ne configurez jamais Firebase avec des données réelles pour la démonstration.
+
+## Contrôles reproductibles
+
+```sh
+# API (base PostgreSQL/PostGIS jetable sur localhost seulement)
+cd backend
+export DATABASE_TEST_URL='postgres://postgres:local-demo-password@localhost:5432/urgence_sang_demo?sslmode=disable'
+go test -v ./...
+go vet ./...
+go build ./cmd/main.go
+# Sur une API démo locale démarrée avec une base fraîche, uniquement :
+python3 tests/smoke_demo.py http://127.0.0.1:8080
+# Interface
+cd ../frontend
+npm ci && npm run lint && npm test && npm run build && npm audit --omit=dev
+# Assistant (dans l'environnement Python)
+cd ../ai_service
+python -m unittest discover -p 'test_*.py' -v
+python -m compileall -q .
+```
+
+Les tests Go d’intégration créent des bases jetables sur l’instance locale ; n’utilisez jamais une URL de production. Ils couvrent les réponses incompatibles/expirées, l’idempotence, la validation du compte hôpital, la confirmation atomique, le stockage des documents, les migrations et les dates d'expiration. L'assistant est informatif uniquement. La mise en service médicale réelle nécessite notamment une procédure administrative, des contrôles cliniques, une revue de confidentialité, et une infrastructure Fiable ; cette démonstration n'est pas un dispositif de soin.

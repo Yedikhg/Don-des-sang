@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"urgence-sang/internal/auth"
@@ -14,12 +15,16 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
+	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 )
 
 func main() {
 	config.Load()
+	if err := config.ValidateJWT(); err != nil {
+		log.Fatal(err)
+	}
 
 	if name := os.Getenv("DATABASE_NAME"); name != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -30,6 +35,14 @@ func main() {
 		}
 		config.App.DatabaseURL = dsn
 		log.Println("Application database initialized")
+	} else if strings.EqualFold(os.Getenv("DATABASE_AUTO_MIGRATE"), "true") {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		err := database.InitializeExisting(ctx, config.App.DatabaseURL)
+		cancel()
+		if err != nil {
+			log.Fatalf("Dedicated database initialization failed: %v", err)
+		}
+		log.Println("Dedicated application database initialized")
 	}
 
 	if config.App.DatabaseURL != "" {
@@ -43,7 +56,7 @@ func main() {
 	app := fiber.New(fiber.Config{
 		AppName:      "Urgence-Sang API v1",
 		ErrorHandler: customErrorHandler,
-		BodyLimit:    100 * 1024 * 1024,
+		BodyLimit:    int(config.App.MaxUploadSize + 1024*1024),
 	})
 
 	app.Use(recover.New())
@@ -55,7 +68,7 @@ func main() {
 		AllowOrigins:     "https://urgence-sang-web.onrender.com,https://blood-emergency-azure.vercel.app,https://blood-emergency-yedikhgs-projects.vercel.app,https://blood-emergency-git-main-yedikhgs-projects.vercel.app,https://don-des-sang.vercel.app,https://don-des-sang-git-main-yedikhgs-projects.vercel.app,http://localhost:5173",
 		AllowHeaders:     "Origin, Content-Type, Accept, Authorization",
 		AllowMethods:     "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-		AllowCredentials: true,
+		AllowCredentials: false,
 	}))
 
 	app.Get("/health", func(c *fiber.Ctx) error {
@@ -104,8 +117,11 @@ func registerRoutes(api fiber.Router) {
 
 	// ── Auth (public) ─────────────────────────────────────────────────────────
 	a := api.Group("/auth")
-	a.Post("/register", authH.Register)
-	a.Post("/login", authH.Login)
+	authLimit := limiter.New(limiter.Config{Max: 30, Expiration: time.Minute, LimitReached: func(c *fiber.Ctx) error {
+		return c.Status(429).JSON(fiber.Map{"success": false, "error": "Too many authentication requests; retry later"})
+	}})
+	a.Post("/register", authLimit, authH.Register)
+	a.Post("/login", authLimit, authH.Login)
 	a.Get("/me", auth.RequireAuth, authH.Me)
 
 	// ── Hospitals (hospital role required) ────────────────────────────────────
@@ -142,8 +158,9 @@ func customErrorHandler(c *fiber.Ctx, err error) error {
 	if e, ok := err.(*fiber.Error); ok {
 		code = e.Code
 	}
-	return c.Status(code).JSON(fiber.Map{
-		"success": false,
-		"error":   err.Error(),
-	})
+	message := err.Error()
+	if code >= 500 {
+		message = "Internal server error"
+	}
+	return c.Status(code).JSON(fiber.Map{"success": false, "error": message})
 }
