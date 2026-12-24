@@ -13,6 +13,7 @@ const DonorDashboard = lazy(() => import('./pages/DonorDashboard'))
 const DonorNearbyAlerts = lazy(() => import('./pages/DonorNearbyAlerts'))
 const DonorNavigation = lazy(() => import('./pages/DonorNavigation'))
 const LoginPage = lazy(() => import('./pages/LoginPage'))
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'))
 
 function App() {
   return (
@@ -72,6 +73,7 @@ function App() {
           />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/alert/:id" element={<CriticalAlertPage />} />
+          <Route path="/admin/dashboard" element={<ProtectedRoute requireRole="admin"><AdminDashboard /></ProtectedRoute>} />
           <Route
             path="/hospital/dashboard"
             element={

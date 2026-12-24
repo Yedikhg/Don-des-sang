@@ -1,11 +1,12 @@
-import { useEffect, useState, useMemo, useCallback } from 'react'
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react'
 import LanguageSwitcher from '../components/LanguageSwitcher'
 import { useTranslation } from 'react-i18next'
 import { pushDonorGpsToServer } from '../lib/donorLocationSync'
+import { visiblePolling } from '../lib/donorWorkflow'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useApp } from '../context/useApp'
-import { donor as donorApi, type DonorHistoryItem, type DonorStats } from '../services/api'
+import { auth as authApi, donor as donorApi, type DonorHistoryItem, type DonorStats } from '../services/api'
 import {
   Droplets,
   LayoutDashboard,
@@ -50,32 +51,26 @@ function formatDateTime(value: string | null | undefined) {
   }).format(date)
 }
 
-function getDaysUntilEligible(nextEligibleAt: string | null | undefined): number | null {
-  if (!nextEligibleAt) return null
-  const date = new Date(nextEligibleAt)
-  if (Number.isNaN(date.getTime())) return null
-  const now = new Date()
-  const diff = date.getTime() - now.getTime()
-  if (diff <= 0) return 0
-  return Math.ceil(diff / (1000 * 60 * 60 * 24))
-}
-
 export default function DonorDashboard() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { currentUser, logout } = useApp()
+  const { currentUser, logout, setIsAvailable } = useApp()
   const [currentView, setCurrentView] = useState<'dashboard' | 'history' | 'stats' | 'settings'>('dashboard')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [stats, setStats] = useState<DonorStats | null>(null)
   const [history, setHistory] = useState<DonorHistoryItem[]>([])
   const [loading, setLoading] = useState(true)
   const [activeDonationAlertId, setActiveDonationAlertId] = useState<string | null>(null)
+  const [declaredStatus, setDeclaredStatus] = useState<string | null>(null)
+  const [nearbyCount, setNearbyCount] = useState(0)
+  const [statusChanging, setStatusChanging] = useState(false)
+  const statusMutation = useRef(false)
   const [notificationSettings, setNotificationSettings] = useState<{
     alerts: boolean
     email: boolean
     reminders: boolean
   }>(() => {
-    const defaults = { alerts: true, email: true, reminders: true }
+    const defaults = { alerts: true, email: false, reminders: false }
     const saved = localStorage.getItem('donor_notifications')
     if (!saved) return defaults
 
@@ -83,8 +78,8 @@ export default function DonorDashboard() {
       const parsed = JSON.parse(saved) as Partial<typeof defaults>
       return {
         alerts: parsed.alerts ?? defaults.alerts,
-        email: parsed.email ?? defaults.email,
-        reminders: parsed.reminders ?? defaults.reminders,
+        email: false,
+        reminders: false,
       }
     } catch {
       return defaults
@@ -92,45 +87,38 @@ export default function DonorDashboard() {
   })
 
   const toggleNotification = (key: 'alerts' | 'email' | 'reminders') => {
+    if (key !== 'alerts') return
     const newSettings = { ...notificationSettings, [key]: !notificationSettings[key] }
     setNotificationSettings(newSettings)
     localStorage.setItem('donor_notifications', JSON.stringify(newSettings))
   }
 
-  const checkUrgentAlerts = useCallback(async () => {
+  const checkUrgentAlerts = useCallback(async (signal: AbortSignal, status: string | undefined) => {
     try {
       const res = await donorApi.nearbyAlerts()
+      if (signal.aborted) return
       const list = Array.isArray(res.data) ? res.data : []
-      if (list.length === 0) return
-
-      // Pick nearest first (API already sorts by distance_km)
+      setNearbyCount(list.length)
+      if (list.length === 0 || !notificationSettings.alerts || status !== 'available') return
       const top = list[0]
       const alertId = String(top?.id ?? '')
       if (!alertId) return
-
       const key = 'last_seen_alert_id'
-      const lastSeen = sessionStorage.getItem(key)
-      if (lastSeen === alertId) return
+      if (sessionStorage.getItem(key) === alertId) return
       sessionStorage.setItem(key, alertId)
-
       toast.error(t('donor_dashboard.urgent_alert_nearby', { bloodType: top?.blood_type ?? '' }), {
         description: t('donor_dashboard.tap_to_open_details'),
         duration: 8000,
-        action: {
-          label: t('donor_dashboard.view'),
-          onClick: () => navigate(`/alert/${alertId}`),
-        },
+        action: { label: t('donor_dashboard.view'), onClick: () => navigate(`/alert/${alertId}`) },
       })
     } catch {
-      // silent: don't spam the user
+      if (!signal.aborted) setNearbyCount(0)
     }
-  }, [t, navigate])
+  }, [t, navigate, notificationSettings.alerts])
 
   const responseRate = stats && stats.alerts_received > 0 
     ? Math.round((stats.responses_accepted / stats.alerts_received) * 100) 
     : 0
-
-  const daysUntilNext = getDaysUntilEligible(stats?.next_eligible_at)
 
   const weeklyChartData = useMemo(() => {
     const days = [t('donor_dashboard.sun'), t('donor_dashboard.mon'), t('donor_dashboard.tue'), t('donor_dashboard.wed'), t('donor_dashboard.thu'), t('donor_dashboard.fri'), t('donor_dashboard.sat')]
@@ -197,84 +185,81 @@ export default function DonorDashboard() {
     ? t('donor_dashboard.previous_data')
     : t('donor_dashboard.no_donation_recorded')
 
-  const prochainDonText = stats?.next_eligible_at
-    ? formatDateTime(stats.next_eligible_at)
-    : (stats?.donation_count && stats.donation_count > 0)
-    ? t('donor_dashboard.available_now')
-    : '-'
+  const labelStatus = declaredStatus === 'available'
+    ? t('donor_dashboard.status_available', { defaultValue: 'Disponible' })
+    : declaredStatus === 'unavailable'
+      ? t('donor_dashboard.status_unavailable', { defaultValue: 'Indisponible' })
+      : declaredStatus === 'busy'
+        ? activeDonationAlertId ? t('donor_dashboard.status_busy', { defaultValue: 'Participation en cours' }) : t('donor_dashboard.status_unknown', { defaultValue: 'Statut à actualiser' })
+        : t('donor_dashboard.status_unknown', { defaultValue: 'Statut indisponible' })
 
-  const loadDashboard = useCallback(async () => {
-    setLoading(true)
+  const loadDashboard = useCallback(async (signal?: AbortSignal) => {
+    if (statusMutation.current) return
     try {
-      const [statsRes, historyRes] = await Promise.all([
-        donorApi.stats(),
-        donorApi.history(),
+      const [statsRes, historyRes, activeRes, accountRes] = await Promise.all([
+        donorApi.stats(), donorApi.history(), donorApi.activeResponse(), authApi.me(),
       ])
+      if (signal?.aborted || statusMutation.current) return
       setStats(statsRes.data)
-      const historyList: DonorHistoryItem[] = Array.isArray(historyRes.data) ? historyRes.data : []
-      setHistory(historyList)
-
-      // Keep temporary "don en cours" shortcut until hospital confirms completion.
-      const raw = sessionStorage.getItem('active_donation_context')
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw) as { alert_id?: string }
-          const alertId = parsed?.alert_id
-          if (alertId) {
-            const completed = historyList.some(
-              (h) =>
-                h.alert_id === alertId &&
-                (h.status === 'completed' || h.response_status === 'completed')
-            )
-            if (completed) {
-              sessionStorage.removeItem('active_donation_context')
-              sessionStorage.removeItem(`confirmation_code_${alertId}`)
-              setActiveDonationAlertId(null)
-            } else {
-              setActiveDonationAlertId(alertId)
-            }
-          }
-        } catch {
-          setActiveDonationAlertId(null)
-        }
-      } else {
-        setActiveDonationAlertId(null)
-      }
+      setHistory(Array.isArray(historyRes.data) ? historyRes.data : [])
+      const active = activeRes.data
+      const activeId = active && Date.parse(active.expires_at) > Date.now()
+        && ['accepted', 'en_route'].includes(active.status) ? active.alert_id : null
+      setActiveDonationAlertId(activeId)
+      const status = accountRes.data.status
+      setDeclaredStatus(status)
+      setIsAvailable(status === 'available')
+      return status
     } catch (err: unknown) {
-      toast.error((err as Error).message ?? t('donor_dashboard.loading_error'))
+      if (signal?.aborted || statusMutation.current) return
+      setDeclaredStatus(null)
+      setActiveDonationAlertId(null)
+      setIsAvailable(false)
+      toast.error(err instanceof Error ? err.message : t('donor_dashboard.loading_error'))
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
-  }, [t])
+  }, [t, setIsAvailable])
 
-  useEffect(() => {
-    void loadDashboard()
-  }, [loadDashboard])
+  async function toggleAvailability() {
+    if (statusMutation.current || activeDonationAlertId || !['available', 'unavailable', 'busy'].includes(declaredStatus ?? '')) return
+    statusMutation.current = true
+    setStatusChanging(true)
+    try {
+      await donorApi.setStatus(declaredStatus === 'available' ? 'unavailable' : 'available')
+      toast.success(t('donor_dashboard.status_change_success', { defaultValue: 'Disponibilité modifiée' }))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('donor_dashboard.status_change_error', { defaultValue: 'Impossible de modifier la disponibilité' }))
+    } finally {
+      statusMutation.current = false
+      setStatusChanging(false)
+      await loadDashboard()
+    }
+  }
 
-  useEffect(() => {
-    // Lightweight polling to "alert" donors quickly (no realtime infra yet).
-    void checkUrgentAlerts()
-    const timer = setInterval(() => void checkUrgentAlerts(), 10000)
-    return () => clearInterval(timer)
-  }, [checkUrgentAlerts])
+  useEffect(() => visiblePolling(async signal => {
+    const status = await loadDashboard(signal)
+    if (!signal.aborted) await checkUrgentAlerts(signal, status)
+  }), [loadDashboard, checkUrgentAlerts])
 
   useEffect(() => {
     if (!activeDonationAlertId || !navigator.geolocation) return
+    let cancelled = false
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        void pushDonorGpsToServer(pos.coords.latitude, pos.coords.longitude)
+        if (!cancelled) void pushDonorGpsToServer(pos.coords.latitude, pos.coords.longitude)
       },
       () => {},
       { enableHighAccuracy: true, maximumAge: 12000, timeout: 25000 },
     )
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        void pushDonorGpsToServer(pos.coords.latitude, pos.coords.longitude, { force: true })
+        if (!cancelled) void pushDonorGpsToServer(pos.coords.latitude, pos.coords.longitude, { force: true })
       },
       () => {},
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
     )
-    return () => navigator.geolocation.clearWatch(watchId)
+    return () => { cancelled = true; navigator.geolocation.clearWatch(watchId) }
   }, [activeDonationAlertId])
 
   if (loading) {
@@ -409,19 +394,19 @@ export default function DonorDashboard() {
                 <h2 className="text-base sm:text-lg font-bold text-gray-900 truncate">{t('donor_dashboard.welcome')} {currentUser?.first_name || 'Donneur'}</h2>
                 <p className="text-xs sm:text-sm text-gray-500">{t('donor_dashboard.blood_type')} <span className="font-semibold text-red-600">{currentUser?.blood_type || '-'}</span></p>
               </div>
-              <span className="hidden sm:inline-flex items-center gap-2 px-3 py-1 bg-emerald-50 text-emerald-700 text-xs font-semibold rounded-md border border-emerald-200 shrink-0">
+              <button type="button" onClick={() => void toggleAvailability()} disabled={statusChanging || Boolean(activeDonationAlertId) || !['available', 'unavailable', 'busy'].includes(declaredStatus ?? '')} className="hidden sm:inline-flex items-center gap-2 px-3 py-1 bg-emerald-50 text-emerald-700 text-xs font-semibold rounded-md border border-emerald-200 shrink-0">
                 <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full" />
-                {t('donor_dashboard.active')}
-              </span>
+                {labelStatus}
+              </button>
             </div>
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
               <LanguageSwitcher className="text-gray-600 hover:text-gray-900 bg-gray-100 hover:bg-gray-200 rounded-lg shrink-0" />
               <button 
-                onClick={() => toast.info(t('donor_dashboard.no_notifications'))}
+                onClick={() => nearbyCount > 0 ? navigate('/donor/nearby-alerts') : toast.info(t('donor_dashboard.no_notifications'))}
                 className="relative p-2 sm:p-2.5 hover:bg-gray-100 active:bg-gray-200 rounded-lg transition-all duration-200 hover:scale-105 shrink-0"
               >
                 <Bell className="w-5 h-5 text-gray-600 hover:text-gray-900 transition-colors" />
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full ring-2 ring-white animate-pulse" />
+                {nearbyCount > 0 && <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full ring-2 ring-white animate-pulse" />}
               </button>
               <button
                 onClick={() => navigate('/donor/nearby-alerts')}
@@ -449,11 +434,11 @@ export default function DonorDashboard() {
                     bg: stats?.completed_donations ? 'bg-red-50' : 'bg-gray-50'
                   },
                   { 
-                    label: t('donor_dashboard.kpi.impact'), 
-                    value: stats?.lives_impacted ?? 0, 
+                    label: t('donor_dashboard.responses_recorded', { defaultValue: 'Réponses enregistrées' }),
+                    value: stats?.alerts_received ?? 0,
                     icon: Users, 
-                    color: stats?.lives_impacted ? 'text-blue-600' : 'text-gray-600',
-                    bg: stats?.lives_impacted ? 'bg-blue-50' : 'bg-gray-50'
+                    color: stats?.alerts_received ? 'text-blue-600' : 'text-gray-600',
+                    bg: stats?.alerts_received ? 'bg-blue-50' : 'bg-gray-50'
                   },
                   {
                     label: t('donor_dashboard.kpi.response_rate'),
@@ -463,7 +448,7 @@ export default function DonorDashboard() {
                     bg: responseRate > 0 ? 'bg-emerald-50' : 'bg-gray-50',
                   },
                   { 
-                    label: t('donor_dashboard.kpi.impact_score'), 
+                    label: t('donor_dashboard.demonstration_score', { defaultValue: 'Score de démo' }),
                     value: stats?.impact_score ?? 0, 
                     icon: Award, 
                     color: stats?.impact_score ? 'text-amber-600' : 'text-gray-600',
@@ -498,9 +483,9 @@ export default function DonorDashboard() {
                         <CalendarClock className="w-5 h-5 text-blue-600" />
                       </div>
                       <div>
-                        <h3 className="font-bold text-gray-900">{t('donor_dashboard.next_donation')}</h3>
+                        <h3 className="font-bold text-gray-900">{t('donor_dashboard.availability_declared', { defaultValue: 'Disponibilité déclarée' })}</h3>
                         <p className="text-sm text-gray-500">
-                          {daysUntilNext === null ? t('donor_dashboard.no_data') : daysUntilNext === 0 ? t('donor_dashboard.available_now') : t('donor_dashboard.in_days', { days: daysUntilNext })}
+                          {t('donor_dashboard.availability_not_medical', { defaultValue: 'Sans validation médicale' })}
                         </p>
                       </div>
                     </div>
@@ -510,8 +495,8 @@ export default function DonorDashboard() {
                         <p className="text-sm font-semibold text-gray-900">{derniereDonationText}</p>
                       </div>
                       <div>
-                        <p className="text-xs text-gray-500">{t('donor_dashboard.next_possible_donation')}</p>
-                        <p className="text-sm font-semibold text-gray-900">{prochainDonText}</p>
+                        <p className="text-xs text-gray-500">{t('donor_dashboard.availability_declared', { defaultValue: 'Disponibilité déclarée' })}</p>
+                        <button type="button" disabled={statusChanging || Boolean(activeDonationAlertId) || !['available', 'unavailable', 'busy'].includes(declaredStatus ?? '')} onClick={() => void toggleAvailability()} title={t('donor_dashboard.change_availability', { defaultValue: 'Changer ma disponibilité déclarée' })} className="text-sm font-semibold text-gray-900">{labelStatus}</button>
                       </div>
                     </div>
                   </div>
@@ -519,7 +504,7 @@ export default function DonorDashboard() {
                   {/* Chart */}
                   <div className="bg-white rounded-lg border border-gray-200 p-5">
                     <h3 className="font-bold text-gray-900 mb-1">{t('donor_dashboard.weekly_activity')}</h3>
-                    <p className="text-sm text-gray-500 mb-4">{t('donor_dashboard.alerts_and_responses')}</p>
+                    <p className="text-sm text-gray-500 mb-4">{t('donor_dashboard.responses_recorded', { defaultValue: 'Réponses enregistrées' })}</p>
                     <ResponsiveContainer width="100%" height={200}>
                       <BarChart data={weeklyChartData} barSize={12} barGap={4}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -528,7 +513,7 @@ export default function DonorDashboard() {
                         <Tooltip
                           contentStyle={{ borderRadius: '8px', border: '1px solid #e5e7eb', fontSize: '12px' }}
                         />
-                        <Bar dataKey="alertes" name={t('donor_dashboard.chart_alerts')} fill="#93c5fd" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="alertes" name={t('donor_dashboard.responses_recorded', { defaultValue: 'Réponses enregistrées' })} fill="#93c5fd" radius={[4, 4, 0, 0]} />
                         <Bar dataKey="reponses" name={t('donor_dashboard.chart_responses')} fill="#dc2626" radius={[4, 4, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>
@@ -542,7 +527,7 @@ export default function DonorDashboard() {
                     <h3 className="font-bold text-gray-900 mb-4">{t('donor_dashboard.summary')}</h3>
                     <div className="space-y-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-sm text-gray-600">{t('donor_dashboard.alerts_received')}</span>
+                        <span className="text-sm text-gray-600">{t('donor_dashboard.responses_recorded', { defaultValue: 'Réponses enregistrées' })}</span>
                         <span className="text-sm font-semibold text-gray-900">{stats?.alerts_received ?? 0}</span>
                       </div>
                       <div className="flex items-center justify-between">
@@ -567,7 +552,7 @@ export default function DonorDashboard() {
                         <Award className="w-5 h-5 text-amber-600" />
                       </div>
                       <div>
-                        <p className="text-sm text-gray-500">{t('donor_dashboard.ranking')}</p>
+                        <p className="text-sm text-gray-500">{t('donor_dashboard.demonstration_ranking', { defaultValue: 'Classement de démonstration' })}</p>
                         <h3 className="text-lg font-bold text-gray-900">{stats?.rank_label || t('donor_dashboard.unranked')}</h3>
                       </div>
                     </div>
@@ -624,14 +609,21 @@ export default function DonorDashboard() {
                                   <CheckCircle className="w-3 h-3" />
                                   {t('donor_dashboard.completed')}
                                 </span>
-                              ) : (item.response_status || item.status) === 'en_route' ? (
+                              ) : ['en_route', 'accepted'].includes(item.response_status || item.status || '') ? (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 text-blue-700 text-xs font-semibold rounded">
                                   <Clock className="w-3 h-3" />
                                   {t('donor_dashboard.accepted')}
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-gray-50 text-gray-700 text-xs font-semibold rounded">
-                                  {t('donor_dashboard.declined')}
+                                  {(item.response_status || item.status) === 'expired'
+                                    ? t('donor_dashboard.response_expired', { defaultValue: 'Expirée' })
+                                    : (item.response_status || item.status) === 'cancelled'
+                                      ? t('donor_dashboard.response_cancelled', { defaultValue: 'Annulée' })
+                                      : (item.response_status || item.status) === 'closed'
+                                        ? t('donor_dashboard.response_closed', { defaultValue: 'Clôturée' })
+                                        : (item.response_status || item.status) === 'declined'
+                                          ? t('donor_dashboard.declined') : '-'}
                                 </span>
                               )}
                             </td>
@@ -657,10 +649,10 @@ export default function DonorDashboard() {
                 {[
                   { label: t('donor_dashboard.total_donations'), value: stats?.donation_count ?? 0, icon: HeartPulse, color: 'text-red-600', bg: 'bg-red-50' },
                   { label: t('donor_dashboard.completed_donations'), value: stats?.completed_donations ?? 0, icon: CheckCircle, color: 'text-emerald-600', bg: 'bg-emerald-50' },
-                  { label: t('donor_dashboard.alerts_received_count'), value: stats?.alerts_received ?? 0, icon: AlertTriangle, color: 'text-amber-600', bg: 'bg-amber-50' },
+                  { label: t('donor_dashboard.responses_recorded', { defaultValue: 'Réponses enregistrées' }), value: stats?.alerts_received ?? 0, icon: AlertTriangle, color: 'text-amber-600', bg: 'bg-amber-50' },
                   { label: t('donor_dashboard.accepted_responses'), value: stats?.responses_accepted ?? 0, icon: CheckCircle, color: 'text-blue-600', bg: 'bg-blue-50' },
                   { label: t('donor_dashboard.declined_responses'), value: stats?.responses_declined ?? 0, icon: MapPin, color: 'text-gray-600', bg: 'bg-gray-50' },
-                  { label: t('donor_dashboard.lives_impacted'), value: stats?.lives_impacted ?? 0, icon: Users, color: 'text-purple-600', bg: 'bg-purple-50' },
+                  { label: t('donor_dashboard.available_alerts'), value: nearbyCount, icon: Users, color: 'text-purple-600', bg: 'bg-purple-50' },
                 ].map((kpi) => {
                   const Icon = kpi.icon
                   return (
@@ -680,7 +672,7 @@ export default function DonorDashboard() {
               {/* Large Chart */}
               <div className="bg-white rounded-lg border border-gray-200 p-6">
                 <h3 className="font-bold text-gray-900 mb-1 text-lg">{t('donor_dashboard.monthly_evolution')}</h3>
-                <p className="text-sm text-gray-500 mb-6">{t('donor_dashboard.alerts_vs_responses')}</p>
+                <p className="text-sm text-gray-500 mb-6">{t('donor_dashboard.responses_recorded', { defaultValue: 'Réponses enregistrées' })}</p>
                 <ResponsiveContainer width="100%" height={350}>
                   <BarChart data={monthlyChartData} barSize={20} barGap={8}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -689,7 +681,7 @@ export default function DonorDashboard() {
                     <Tooltip
                       contentStyle={{ borderRadius: '8px', border: '1px solid #e5e7eb', fontSize: '13px' }}
                     />
-                    <Bar dataKey="alertes" name={t('donor_dashboard.received_alerts')} fill="#93c5fd" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="alertes" name={t('donor_dashboard.responses_recorded', { defaultValue: 'Réponses enregistrées' })} fill="#93c5fd" radius={[6, 6, 0, 0]} />
                     <Bar dataKey="reponses" name={t('donor_dashboard.accepted_responses_chart')} fill="#dc2626" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -752,9 +744,9 @@ export default function DonorDashboard() {
                 <h3 className="font-bold text-gray-900 mb-4">{t('donor_dashboard.notifications')}</h3>
                 <div className="space-y-3">
                   {[
-                    { key: 'alerts', label: t('donor_dashboard.emergency_alerts'), desc: t('donor_dashboard.emergency_alerts_desc') },
-                    { key: 'email', label: t('donor_dashboard.email_notifications'), desc: t('donor_dashboard.email_notifications_desc') },
-                    { key: 'reminders', label: t('donor_dashboard.donation_reminders'), desc: t('donor_dashboard.donation_reminders_desc') },
+                    { key: 'alerts', label: t('donor_dashboard.emergency_alerts'), desc: t('donor_dashboard.in_app_alerts_desc', { defaultValue: 'Alertes dans l’application, lorsque cet onglet est ouvert' }) },
+                    { key: 'email', label: t('donor_dashboard.email_notifications'), desc: t('donor_dashboard.demo_email_disabled', { defaultValue: 'Envois e-mail non configurés dans cette démonstration' }) },
+                    { key: 'reminders', label: t('donor_dashboard.donation_reminders'), desc: t('donor_dashboard.demo_reminders_disabled', { defaultValue: 'Rappels non configurés dans cette démonstration' }) },
                   ].map((item) => (
                     <div key={item.label} className="flex items-center justify-between py-3 border-b border-gray-100 last:border-0">
                       <div>
@@ -765,6 +757,7 @@ export default function DonorDashboard() {
                         <input 
                           type="checkbox" 
                           className="sr-only peer" 
+                          disabled={item.key !== 'alerts'}
                           checked={notificationSettings[item.key as 'alerts' | 'email' | 'reminders']} 
                           onChange={() => toggleNotification(item.key as 'alerts' | 'email' | 'reminders')} 
                         />

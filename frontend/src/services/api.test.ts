@@ -81,3 +81,54 @@ describe('registration must reject invalid data before making a request', () => 
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
+
+describe('admin verification transport', () => {
+  it('only downloads protected license files from the configured API and transmits token as header', async () => {
+    const { admin } = await import('./api')
+    const fetchMock = vi.fn().mockResolvedValue(new Response('%PDF-1.7', { headers: {'content-type':'application/pdf'} }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('sessionStorage', {getItem: () => 'admin-test-token'})
+    const blob = await admin.downloadLicense('http://localhost/api/v1/files/licenses/demo.pdf')
+    expect(blob.type).toBe('application/pdf')
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://localhost/api/v1/files/licenses/demo.pdf')
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer admin-test-token')
+    expect(init.redirect).toBe('error')
+    expect(init.cache).toBe('no-store')
+  })
+
+  it.each([
+    'https://external.invalid/api/v1/files/licenses/demo.pdf',
+    'http://localhost/api/v1/alerts/demo.pdf',
+    'http://localhost/api/v1/files/licenses/../alerts/demo.pdf',
+    'http://localhost/api/v1/files/licenses/demo.pdf?token=secret',
+    'http://localhost/api/v1/files/licenses/demo.pdf#fragment',
+    'http://localhost/api/v1/files/licenses/%2fadmin.pdf',
+  ])('refuses unsafe license URL %s without attempting fetch', async url => {
+    const { admin } = await import('./api')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('sessionStorage', {getItem: () => 'admin-test-token'})
+    await expect(admin.downloadLicense(url)).rejects.toThrow()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses unsafe downloaded document MIME types', async () => {
+    const { admin } = await import('./api')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<script>void 0</script>', {headers: {'content-type':'text/html'}})))
+    vi.stubGlobal('sessionStorage', {getItem: () => 'admin-test-token'})
+    await expect(admin.downloadLicense('http://localhost/api/v1/files/licenses/demo.pdf')).rejects.toThrow()
+  })
+
+  it('sends hospital review decision and reason to the authenticated review endpoint', async () => {
+    const { admin } = await import('./api')
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({message:'ok'}), {headers: {'content-type':'application/json'}}))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('sessionStorage', {getItem: () => 'admin-test-token'})
+    await admin.reviewHospital('review-id', 'rejected', 'Document fictif incomplet')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/admin/hospitals/review-id/review')
+    expect(fetchMock.mock.calls[0][1].method).toBe('PATCH')
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({decision:'rejected', reason:'Document fictif incomplet'})
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('authorization')).toBe('Bearer admin-test-token')
+  })
+})

@@ -1,8 +1,10 @@
 import { useTranslation } from 'react-i18next'
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { donor as donorApi, type DonorAlert } from '../services/api'
+import { auth as authApi, donor as donorApi, type DonorAlert, type ActiveDonorResponse } from '../services/api'
+import { activeMatches, visiblePolling } from '../lib/donorWorkflow'
+import ProtectedAlertVideo from '../components/ProtectedAlertVideo'
 import { pushDonorGpsToServer } from '../lib/donorLocationSync'
 import {
   ArrowLeft,
@@ -14,8 +16,6 @@ import {
   X,
 } from 'lucide-react'
 
-const ACTIVE_DONATION_KEY = 'active_donation_context'
-
 export default function DonorNearbyAlerts() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -23,36 +23,44 @@ export default function DonorNearbyAlerts() {
   const [loading, setLoading] = useState(true)
   const [responding, setResponding] = useState<string | null>(null)
 
-  const loadAlerts = useCallback(async () => {
-    setLoading(true)
+  const [active, setActive] = useState<ActiveDonorResponse | null>(null)
+  const [status, setStatus] = useState<string | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const inProgress = useRef(false)
+
+  const loadAlerts = useCallback(async (signal?: AbortSignal) => {
+    if (inProgress.current) return
     try {
-      const res = await donorApi.nearbyAlerts()
-      const nextAlerts: DonorAlert[] = Array.isArray(res.data) ? res.data : []
-      setAlerts(nextAlerts)
+      const [res, participation, account] = await Promise.all([
+        donorApi.nearbyAlerts(), donorApi.activeResponse(), authApi.me(),
+      ])
+      if (signal?.aborted || inProgress.current) return
+      setAlerts(Array.isArray(res.data) ? res.data : [])
+      setActive(participation.data)
+      setStatus(account.data.status)
+      setLoadFailed(false)
     } catch (err: unknown) {
-      toast.error((err as Error).message ?? t('donor_nearby_alerts.error_loading'))
+      if (signal?.aborted || inProgress.current) return
+      setLoadFailed(true)
+      setStatus(null)
+      toast.error(err instanceof Error ? err.message : t('donor_nearby_alerts.error_loading'))
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
   }, [t])
 
   async function handleRespond(alertId: string, accept: boolean) {
+    if (inProgress.current) return
+    if (accept && activeMatches(active, alertId)) {
+      navigate(`/donor/navigation/${alertId}`)
+      return
+    }
+    if (accept && (status !== 'available' || active)) return
+    inProgress.current = true
     setResponding(alertId)
     try {
-      const res = await donorApi.respond(alertId, accept)
+      await donorApi.respond(alertId, accept)
       if (accept) {
-        const code = res?.data?.confirmation_code
-        if (code) {
-          sessionStorage.setItem(`confirmation_code_${alertId}`, code)
-          sessionStorage.setItem(
-            ACTIVE_DONATION_KEY,
-            JSON.stringify({
-              alert_id: alertId,
-              confirmation_code: code,
-              updated_at: new Date().toISOString(),
-            })
-          )
-        }
         if (navigator.geolocation) {
           navigator.geolocation.getCurrentPosition(
             (pos) => {
@@ -63,23 +71,20 @@ export default function DonorNearbyAlerts() {
           )
         }
         toast.success(t('donor_nearby_alerts.accept_toast'))
-        setTimeout(() => {
-          navigate(`/donor/navigation/${alertId}`)
-        }, 1500)
+        navigate(`/donor/navigation/${alertId}`)
       } else {
         toast.success(t('donor_nearby_alerts.decline_toast'))
-        await loadAlerts()
       }
     } catch (err: unknown) {
-      toast.error((err as Error).message ?? 'Erreur')
+      toast.error(err instanceof Error ? err.message : 'Erreur')
     } finally {
+      inProgress.current = false
       setResponding(null)
+      if (!accept) await loadAlerts()
     }
   }
 
-  useEffect(() => {
-    void loadAlerts()
-  }, [loadAlerts])
+  useEffect(() => visiblePolling(loadAlerts), [loadAlerts])
 
   if (loading) {
     return (
@@ -105,11 +110,17 @@ export default function DonorNearbyAlerts() {
             Retour au tableau de bord
           </button>
           <h1 className="text-3xl font-bold text-gray-900">Alertes à proximité</h1>
-          <p className="text-gray-500 mt-1">Répondez aux alertes urgentes près de vous</p>
+          <p className="text-gray-500 mt-1">Alertes de démonstration à proximité. Aucune urgence réelle.</p>
         </div>
 
         {/* Alerts list */}
-        {alerts.length === 0 ? (
+        {loadFailed ? (
+          <div className="bg-white rounded-lg border border-gray-200 p-12 text-center">
+            <AlertTriangle className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+            <h2 className="text-xl font-bold text-gray-900 mb-2">{t('donor_nearby_alerts.error_loading')}</h2>
+            <p className="text-gray-500">Les alertes seront actualisées dès que la connexion est rétablie.</p>
+          </div>
+        ) : alerts.length === 0 ? (
           <div className="bg-white rounded-lg border border-gray-200 p-12 text-center">
             <AlertTriangle className="w-16 h-16 text-gray-300 mx-auto mb-4" />
             <h2 className="text-xl font-bold text-gray-900 mb-2">Aucune alerte disponible</h2>
@@ -159,31 +170,31 @@ export default function DonorNearbyAlerts() {
 
                 {alert.video_url && (
                   <div className="mb-4">
-                    <video
+                    <ProtectedAlertVideo
                       src={alert.video_url}
-                      controls
                       className="w-full rounded-lg"
                       style={{ maxHeight: '300px' }}
                     />
                   </div>
                 )}
 
+                {alert.message && <p className="mb-4 text-sm text-gray-500 break-words">{alert.message}</p>}
                 <div className="flex gap-3">
                   <button
                     onClick={() => handleRespond(alert.id, true)}
-                    disabled={responding === alert.id}
+                    disabled={responding !== null || (!activeMatches(active, alert.id) && (status !== 'available' || Boolean(active)))}
                     className="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 disabled:opacity-50 text-white font-semibold rounded-lg transition-all duration-200 hover:scale-105"
                   >
                     <CheckCircle className="w-5 h-5" />
-                    {responding === alert.id ? t('donor_nearby_alerts.processing') : t('donor_nearby_alerts.accept')}
+                    {responding === alert.id ? t('donor_nearby_alerts.processing') : activeMatches(active, alert.id) ? t('donor_dashboard.active_donation') : t('donor_nearby_alerts.accept')}
                   </button>
                   <button
                     onClick={() => handleRespond(alert.id, false)}
-                    disabled={responding === alert.id}
+                    disabled={responding !== null}
                     className="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-gray-200 hover:bg-gray-300 active:bg-gray-400 disabled:opacity-50 text-gray-700 font-semibold rounded-lg transition-all duration-200 hover:scale-105"
                   >
                     <X className="w-5 h-5" />
-                    {t('donor_nearby_alerts.decline')}
+                    {activeMatches(active, alert.id) ? t('donor_dashboard.abandon_participation', { defaultValue: 'Abandonner la participation' }) : t('donor_nearby_alerts.decline')}
                   </button>
                 </div>
               </div>

@@ -230,7 +230,7 @@ func (h *AuthHandler) Me(c *fiber.Ctx) error {
 	var bloodType sql.NullString
 	// Avoid prepared statements on some DB poolers (can cause flaky pq errors).
 	err := database.DB.QueryRow(fmt.Sprintf(`
-		SELECT id, email, role, first_name, last_name, phone, blood_type, latitude, longitude, status, donation_count, created_at
+		SELECT id, email, role, first_name, last_name, phone, blood_type, latitude, longitude, CASE WHEN role='donor' AND status='busy' AND NOT EXISTS(SELECT 1 FROM alert_responses r JOIN alerts a ON a.id=r.alert_id WHERE r.donor_id=users.id AND r.status IN ('accepted','en_route') AND a.status='active' AND a.expires_at>NOW()) THEN 'available' ELSE status END, donation_count, created_at
 		FROM users WHERE id = '%s'`, userID),
 	).Scan(
 		&user.ID, &user.Email, &user.Role, &user.FirstName, &user.LastName,

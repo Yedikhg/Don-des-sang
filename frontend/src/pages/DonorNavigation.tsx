@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState, useCallback } from 'react'
+import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { donor as donorApi, getOfflineCachedAlert, type DonorAlertDetail } from '../services/api'
+import { donor as donorApi, type DonorAlertDetail } from '../services/api'
 import ConfirmationQr from '../components/ConfirmationQr'
+import ProtectedAlertVideo from '../components/ProtectedAlertVideo'
+import { activeMatches, visiblePolling } from '../lib/donorWorkflow'
 import {
   ArrowLeft,
   MapPin,
@@ -39,10 +41,10 @@ function NavigationMapFitBounds({ points }: { points: RouteLatLng[] }) {
     if (!b.isValid()) return
 
     if (valid.length === 1) {
-      map.setView(valid[0], 14)
+      map.setView(valid[0], 14, { animate: false })
       return
     }
-    map.fitBounds(b, { padding: [44, 44], maxZoom: 16, animate: true })
+    map.fitBounds(b, { padding: [44, 44], maxZoom: 16, animate: false })
   }, [map, points])
 
   return null
@@ -62,56 +64,71 @@ export default function DonorNavigation() {
   const [routeLine, setRouteLine] = useState<RouteLatLng[]>([])
   const [routeMode, setRouteMode] = useState<RouteMode>('none')
   const [routeLoading, setRouteLoading] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const mutation = useRef(false)
 
-  const loadAlert = useCallback(async () => {
-    if (!alertId) return
-    setLoading(true)
+  const loadAlert = useCallback(async (signal: AbortSignal) => {
+    if (!alertId || mutation.current) return
     try {
-      const data = await donorApi.getAlert(alertId)
-      setAlert(data)
-      const raw = sessionStorage.getItem('active_donation_context')
-      const parsed = raw ? JSON.parse(raw) : {}
-      if (parsed?.alert_id === alertId) {
-        sessionStorage.setItem(
-          'active_donation_context',
-          JSON.stringify({ ...parsed, cached_alert: data, updated_at: new Date().toISOString() }),
-        )
-      }
-    } catch (err: unknown) {
-      const cached = getOfflineCachedAlert(err, sessionStorage.getItem('active_donation_context'), alertId)
-      if (cached) {
-        setAlert(cached)
-        toast.warning(t('donor_navigation.offline_mode'))
-      } else {
+      const participation = await donorApi.activeResponse()
+      if (signal.aborted || mutation.current) return
+      if (!activeMatches(participation.data, alertId)) {
         setAlert(null)
-        sessionStorage.removeItem('active_donation_context')
-        sessionStorage.removeItem(`confirmation_code_${alertId}`)
-        toast.error(err instanceof Error ? err.message : 'Erreur de chargement')
-        navigate('/donor/nearby-alerts')
+        setConfirmationCode(null)
+        toast.info(t('donor_dashboard.participation_ended', { defaultValue: 'Cette participation est terminée ou inactive' }))
+        navigate('/donor/dashboard', { replace: true })
+        return
       }
+      const data = await donorApi.getAlert(alertId)
+      if (signal.aborted || mutation.current) return
+      setAlert(old => old && JSON.stringify(old) === JSON.stringify(data) ? old : data)
+      setConfirmationCode(participation.data?.confirmation_code ?? null)
+    } catch (err: unknown) {
+      if (signal.aborted || mutation.current) return
+      // On network or API failure, never present a possibly expired/revoked confirmation.
+      setAlert(null)
+      setConfirmationCode(null)
+      toast.error(err instanceof Error ? err.message : 'Erreur de chargement')
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
   }, [alertId, t, navigate])
 
   useEffect(() => {
-    void loadAlert()
-    if (alertId) {
-      const storedCode = sessionStorage.getItem(`confirmation_code_${alertId}`)
-      if (storedCode) setConfirmationCode(storedCode)
+    setLoading(true)
+    return visiblePolling(loadAlert)
+  }, [loadAlert])
+
+  async function abandonParticipation() {
+    if (!alertId || mutation.current) return
+    mutation.current = true
+    setSubmitting(true)
+    try {
+      await donorApi.respond(alertId, false)
+      setAlert(null)
+      setConfirmationCode(null)
+      toast.success(t('donor_dashboard.participation_ended', { defaultValue: 'Participation terminée' }))
+      navigate('/donor/dashboard', { replace: true })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Impossible d’abandonner cette participation')
+    } finally {
+      mutation.current = false
+      setSubmitting(false)
     }
-  }, [alertId, loadAlert])
+  }
 
   // First fix: send GPS once when opening navigation so the hospital map updates immediately.
   useEffect(() => {
     if (!alert || Date.parse(alert.expires_at) <= Date.now() || !navigator.geolocation) return
+    let cancelled = false
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        void pushDonorGpsToServer(pos.coords.latitude, pos.coords.longitude, { force: true })
+        if (!cancelled) void pushDonorGpsToServer(pos.coords.latitude, pos.coords.longitude, { force: true })
       },
       () => {},
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
     )
+    return () => { cancelled = true }
   }, [alert])
 
   useEffect(() => {
@@ -315,11 +332,15 @@ export default function DonorNavigation() {
                 <ConfirmationQr code={confirmationCode} />
               </div>
             ) : null}
+            <button type="button" onClick={() => void abandonParticipation()} disabled={submitting}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-50">
+                {t('donor_dashboard.abandon_participation', { defaultValue: 'Abandonner la participation' })}
+            </button>
           </div>
 
           {alert.video_url ? (
             <div className="mt-4">
-              <video src={alert.video_url} controls className="w-full rounded-lg max-h-[300px]" />
+              <ProtectedAlertVideo src={alert.video_url} className="w-full rounded-lg max-h-[300px]" />
             </div>
           ) : null}
         </div>
@@ -335,7 +356,7 @@ export default function DonorNavigation() {
             </div>
           ) : (
           <div className="overflow-hidden rounded-xl border border-gray-200 h-[min(420px,70vh)] min-h-[280px] relative z-0">
-            <MapContainer center={mapCenter} zoom={13} scrollWheelZoom className="h-full w-full">
+            <MapContainer center={mapCenter} zoom={13} zoomAnimation={false} scrollWheelZoom className="h-full w-full">
               <TileLayer
                 attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"

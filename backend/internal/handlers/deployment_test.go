@@ -84,7 +84,7 @@ func TestPersistentFilesAndDocumentAccess(t *testing.T) {
 	app := fiber.New()
 	h := NewFileHandler()
 	app.Get("/api/v1/files/licenses/:name", auth.RequireAuth, h.License)
-	app.Get("/api/v1/files/alert-videos/:name", h.Video)
+	app.Get("/api/v1/files/alert-videos/:name", auth.RequireAuth, h.Video)
 	for _, tc := range []struct {
 		token  string
 		status int
@@ -112,6 +112,7 @@ func TestPersistentFilesAndDocumentAccess(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/files/alert-videos/video.webm", nil)
 	req.Header.Set("Range", "bytes=0-3")
+	req.Header.Set("Authorization", "Bearer "+deploymentToken(t, owner))
 	res, err := app.Test(req)
 	if err != nil {
 		t.Fatal(err)

@@ -42,7 +42,7 @@ export default function Navbar() {
     ? [
       { label: t('navbar.how_it_works'), href: '/#how-it-works' },
       { label: t('navbar.impact'), href: '/#impact' },
-      { label: t('navbar.dashboard'), href: currentUser.role === 'donor' ? '/donor/dashboard' : '/hospital/dashboard' },
+      { label: t('navbar.dashboard'), href: currentUser.role === 'admin' ? '/admin/dashboard' : currentUser.role === 'donor' ? '/donor/dashboard' : '/hospital/dashboard' },
     ]
     : publicLinks
 
@@ -102,7 +102,7 @@ export default function Navbar() {
             {currentUser ? (
               <>
                 <Link
-                  to={currentUser.role === 'donor' ? '/donor/dashboard' : '/hospital/dashboard'}
+                  to={currentUser.role === 'admin' ? '/admin/dashboard' : currentUser.role === 'donor' ? '/donor/dashboard' : '/hospital/dashboard'}
                   className="flex items-center gap-2 px-4 py-2 text-[11px] tracking-widest uppercase font-semibold text-zinc-300 border border-zinc-700 hover:border-white hover:text-white transition-all duration-200"
                 >
                   <User className="w-3.5 h-3.5" />

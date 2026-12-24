@@ -112,7 +112,7 @@ func registerRoutes(api fiber.Router) {
 	donorH := handlers.NewDonorHandler()
 	adminH := handlers.NewAdminHandler()
 	filesH := handlers.NewFileHandler()
-	api.Get("/files/alert-videos/:name", filesH.Video)
+	api.Get("/files/alert-videos/:name", auth.RequireAuth, filesH.Video)
 	api.Get("/files/licenses/:name", auth.RequireAuth, filesH.License)
 
 	// ── Auth (public) ─────────────────────────────────────────────────────────
@@ -131,11 +131,15 @@ func registerRoutes(api fiber.Router) {
 	h.Get("/alerts", hospH.MyAlerts)
 	h.Get("/alerts/:id/status", hospH.AlertStatus)
 	h.Patch("/alerts/:id/complete", hospH.CompleteAlert)
+	h.Patch("/alerts/:id/cancel", hospH.CancelAlert)
+	h.Get("/verification", hospH.Verification)
+	h.Post("/verification/resubmit", hospH.ResubmitVerification)
 	h.Post("/verify-donor", hospH.VerifyDonor)
 
 	// ── Donors (donor role required) ──────────────────────────────────────────
 	d := api.Group("/donors", auth.RequireAuth, auth.RequireRole(models.RoleDonor))
 	d.Get("/nearby-alerts", donorH.NearbyAlerts)
+	d.Get("/active-response", donorH.ActiveResponse)
 	d.Get("/alerts/:id", donorH.GetAlert)
 	d.Patch("/status", donorH.UpdateStatus)
 	d.Patch("/location", donorH.UpdateLocation)
@@ -146,6 +150,8 @@ func registerRoutes(api fiber.Router) {
 	// ── Admin (admin role required) ───────────────────────────────────────────
 	adm := api.Group("/admin", auth.RequireAuth, auth.RequireRole(models.RoleAdmin))
 	adm.Get("/pending-hospitals", adminH.PendingHospitals)
+	adm.Get("/hospitals", adminH.Hospitals)
+	adm.Patch("/hospitals/:id/review", adminH.ReviewHospital)
 	adm.Patch("/verify-hospital/:id", adminH.VerifyHospital)
 	adm.Get("/stats", adminH.Stats)
 	adm.Get("/alerts", adminH.AllAlerts)

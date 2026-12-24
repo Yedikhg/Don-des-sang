@@ -49,21 +49,33 @@ hospital = register("hospital", hospital_name="Fictitious hospital")
 donor = register("donor", blood_type="O-")
 incompatible = register("donor", blood_type="A+")
 request("GET", "/api/v1/hospitals/alerts", token=donor, status=403)
-alert = request("POST", "/api/v1/hospitals/alerts", {"blood_type": "O+", "quantity_units": 1, "expires_in_hours": 2}, hospital, status=201, form=True)
+alert = request("POST", "/api/v1/hospitals/alerts", {"blood_type": "O+", "quantity_units": 1, "expires_in_hours": 2, "message": "Synthetic meeting instructions"}, hospital, status=201, form=True)
 alert_id = alert["id"]
 assert alert["expires_at"]
 nearby = request("GET", "/api/v1/donors/nearby-alerts", token=donor)
 assert any(a["id"] == alert_id and a["expires_at"] for a in nearby)
 detail = request("GET", f"/api/v1/donors/alerts/{alert_id}", token=donor)
 assert detail["expires_at"] == alert["expires_at"]
+assert detail["message"] == "Synthetic meeting instructions"
+assert request("GET", "/api/v1/hospitals/verification", token=hospital)["can_create_alert"] is True
 request("POST", "/api/v1/donors/respond", {"alert_id": alert_id, "accept": True}, incompatible, status=403)
 reply = request("POST", "/api/v1/donors/respond", {"alert_id": alert_id, "accept": True}, donor)
 retry = request("POST", "/api/v1/donors/respond", {"alert_id": alert_id, "accept": True}, donor)
 assert reply["response_id"] == retry["response_id"]
+assert request("GET", "/api/v1/donors/active-response", token=donor)["confirmation_code"] == reply["confirmation_code"]
+request("PATCH", "/api/v1/donors/status", {"status":"available"}, donor, status=409)
+request("PATCH", f"/api/v1/hospitals/alerts/{alert_id}/complete", token=hospital, status=409)
 request("GET", f"/api/v1/hospitals/alerts/{alert_id}/status", token=hospital)
 request("POST", "/api/v1/hospitals/verify-donor", {"alert_id": alert_id, "confirmation_code": reply["confirmation_code"]}, hospital)
 request("POST", "/api/v1/donors/respond", {"alert_id": alert_id, "accept": True}, donor, status=409)
 history = request("GET", "/api/v1/donors/history", token=donor)
 assert any(item["alert_id"] == alert_id and item["status"] == "completed" for item in history)
 request("PATCH", f"/api/v1/hospitals/alerts/{alert_id}/complete", token=hospital)
+assert request("GET", "/api/v1/donors/active-response",token=donor) is None
+second=request("POST", "/api/v1/hospitals/alerts", {"blood_type":"O+","quantity_units":2}, hospital,status=201,form=True)
+request("POST", "/api/v1/donors/respond", {"alert_id":second["id"],"accept":True},donor)
+request("PATCH", f"/api/v1/hospitals/alerts/{second['id']}/cancel", {"reason":"Synthetic exercise"},hospital)
+assert request("GET", "/api/v1/donors/active-response",token=donor) is None
+assert request("GET", "/api/v1/auth/me", token=donor)["status"]=="available"
+assert request("GET", "/api/v1/hospitals/stats",token=hospital)["active_alerts"]==0
 print("PASS: synthetic registration, logins, role access, alert, expiry, compatibility, idempotent responses, confirmation, history and closure")
